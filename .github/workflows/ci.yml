@@ -33,3 +33,26 @@ jobs:
           targets: thumbv7em-none-eabihf
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p psbt-guard --target thumbv7em-none-eabihf
+
+  # rust-version in Cargo.toml is a promise; only building with that toolchain
+  # keeps it true.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace
+
+  # The one check the ruleset requires (with the PR title), so it does not
+  # list each job. A skipped job passes; a failed or cancelled one does not.
+  ci-ok:
+    needs: [check, no-std, msrv]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::A CI job failed or was cancelled"
+          exit 1
+      - run: echo "CI passed"
