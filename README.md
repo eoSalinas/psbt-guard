@@ -6,7 +6,7 @@ A signer receives transactions built by a computer it cannot trust. That compute
 
 Every air-gapped signer reimplements this logic today. `psbt-guard` is a reusable, `no_std` Rust library for it, so any signer can use the same audited checks.
 
-> **Status:** early design. Nothing is usable yet.
+> **Status:** early design. Nothing is usable yet. Version 0.0.1 on crates.io is a placeholder that reserves the name: never use it with real funds.
 
 ## Goals
 
