@@ -1,6 +1,6 @@
 [package]
 name = "psbt-guard"
-description = "Verify a PSBT's inputs, change and fee against your wallet before signing it. no_std, for Bitcoin signers."
+description = "Verify a PSBT against your wallet before signing it. no_std, for Bitcoin signers."
 readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
