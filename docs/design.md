@@ -1,0 +1,151 @@
+# Design
+
+This document records the decisions behind `psbt-guard` and why they were made. Code sketches show intent and may change before `0.1.0`. Disagree with a decision? Open an issue.
+
+## The problem
+
+A signer receives transactions built by a computer it cannot trust. That host can mark an attacker's output as change, hide an absurd fee, lie about input amounts, or request a dangerous sighash. The signer has to prove each of these facts itself.
+
+Every signer does this today, and each reimplements it from scratch: Krux and SeedSigner in Python, BitBox02 and Keystone in Rust but tied to their product. No reusable, `no_std` crate does it. Signing is easy: `rust-bitcoin` and `secp256k1` do it in a few lines. Verifying first is the point.
+
+## Scope
+
+**Promise:** given a PSBT and a wallet, say what the transaction really does, and sign only what was verified and approved.
+
+```
+PSBT + descriptor ──▶ [verify] ──▶ summary ──▶ user confirms ──▶ [sign] ──▶ signed PSBT
+                      psbt-guard               signer's UI          psbt-guard
+```
+
+**In:** wallet registration (descriptor), PSBT analysis (our inputs, validated change, destinations, fee, sighash), refusal policy, verified summary, signing. Keys come in ready-made; where they came from is not the crate's concern.
+
+**Out:** wallet creation, seed backup formats, xpub/descriptor export, message signing (BIP322), transport (QR/UR/SD), UI, storage, entropy, drivers.
+
+**The rule:** if it doesn't protect a PSBT, it doesn't belong in `psbt-guard`. Wallet registration is in because without it a multisig signer cannot prove change. Exporting an xpub protects nothing, so it is out. Being pure and testable is not enough to get in.
+
+## Pure
+
+Bytes and data in, decision and data out. No I/O, no randomness, no clock, no knowledge of screens, cameras or SD cards. If something needs the outside world, it isn't library code.
+
+This keeps the crate testable with fixtures alone, and lets the same code run in a microcontroller signer, a desktop simulator or a coordinator doing a pre-check.
+
+## Findings model
+
+The crate never stops at the first problem and never decides on its own. It analyses everything and returns data.
+
+Two things are kept apart:
+
+1. **Detecting facts** ("the fee rate is 850 sat/vB", "input 2 uses `ALL|ANYONECANPAY`"). Objective, the same for everyone. This is the crate's job.
+2. **Deciding what to do** with each fact: refuse, warn, inform. This depends on context, so the signer decides, through a `Policy`.
+
+```rust
+/// Always refused. No Policy field can change this.
+pub enum Violation {
+    OutputsExceedInputs,
+    MixedInputPolicies,
+    Malformed,
+}
+
+/// Severity comes from the Policy.
+pub enum Concern {
+    UnverifiedInputAmounts,
+    NonStandardSighash { input: usize, sighash: u32 },
+    DerivationPathMismatch { input: usize },
+    HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },
+    ChangeIndexBeyondWindow { output: usize, index: u32 },
+}
+
+pub enum Severity { Refuse, Warn, Info }
+
+pub struct Analysis {
+    pub summary: Summary,
+    pub violations: Vec<Violation>,
+    pub concerns: Vec<(Concern, Severity)>,
+}
+```
+
+- **Findings are data, never strings.** The signer's UI translates them. The crate carries no text, which also suits `no_std`.
+- **Tests assert the exact finding**, not just "it failed".
+- **`Violation` vs `Concern`.** If everything were configurable, a misconfigured signer could accept anything. A `Violation` cannot be downgraded because there is no field to do it: the compiler protects, not discipline.
+- **Separate from slice 1.** Merging or splitting these later would break the API, so slice 1 already returns `Analysis`, even though severities are fixed until `Policy` arrives.
+
+Every mature signer converged on severities, each in its own way (Krux: exceptions vs booleans; SeedSigner: attacks vs held findings vs warnings; Coldcard: fatal vs warnings plus `fee_limit`). The difference here is making that typed and reusable.
+
+### Policy
+
+`Policy` turns the decision into input data, like the PSBT and the descriptor. The crate stays pure.
+
+```rust
+pub struct Policy {
+    pub unverified_input_amounts: Severity,
+    pub nonstandard_sighash: Severity,
+    pub path_mismatch: Severity,
+    pub max_fee_rate_sat_vb: u64,
+    pub max_fee_percent: u8,
+}
+
+impl Policy {
+    pub fn strict() -> Self { /* everything Refuse, low limits */ }
+}
+```
+
+Different contexts make different, legitimate choices:
+
+- **High fee:** 300 sat/vB is normal at a mempool peak and a mistake on a quiet day. A hard-coded number is wrong in one of the two.
+- **Unverified input amounts (BIP143):** many coordinators don't send `non_witness_utxo` for segwit inputs. One signer warns, a paranoid one refuses. Both are reasonable.
+- **Non-standard sighash:** refused by default; a signer supporting a collaborative protocol can opt in to `ANYONECANPAY` as a warning.
+- **Coordinator pre-check:** doesn't sign, so everything is `Info`.
+
+`Policy::strict()` is the default, so loosening requires explicit code that is easy to find in an audit. And because the policy is data, a signer can show or log the active one.
+
+## Typestate
+
+### Signing
+
+It should be impossible, at compile time, to sign without going through analysis:
+
+```rust
+impl Analysis {
+    /// Passes only with no Violation, no Concern at Refuse,
+    /// and every Concern at Warn acknowledged by the user.
+    pub fn approve(self, acks: &[Concern]) -> Result<ApprovedPsbt, Blocked>;
+}
+
+pub fn sign(psbt: ApprovedPsbt, key: &Xpriv) -> Psbt; // never takes a raw Psbt
+```
+
+`ApprovedPsbt` has no public constructor. The crate's promise ("sign only what was verified") is enforced by the compiler instead of by the caller's discipline.
+
+### Check order
+
+The same idea applies inside the crate. The rule: never use a claim from the PSBT before verifying it (for example, the fee only reads input amounts that were already checked). The pipeline is typed: `Psbt ──▶ VerifiedInputs ──▶ VerifiedOutputs ──▶ Analysis`, each built only by the previous step, so fee code has no access to an unverified amount. The order of checks follows the pipeline documented in SeedSigner's `PSBTParser.parse()`.
+
+## `no_std`
+
+- `#![no_std]`, and `default-features = false` on every dependency.
+- CI builds for `thumbv7em-none-eabihf` from day one. Bringing a crate back to `no_std` after it started depending on `std` is painful.
+- Only building for a target without `std` proves it works. Cargo unifies features: one dependency enabling `std` enables it for the whole graph. That is why `bdk_wallet` doesn't build on bare metal even with `default-features = false`.
+- `bitcoin` 0.32 and `miniscript` 13 build for `thumbv7em-none-eabihf` without `std` (BitBox02 uses `miniscript` this way in production).
+
+## Arithmetic
+
+Amounts use `Amount` or checked arithmetic. A hostile PSBT can be crafted to overflow, and allocations are never sized from input.
+
+## Testing
+
+Layered, from the standards outwards:
+
+- **BIP174 test vectors:** malformed PSBTs are refused.
+- **Bitcoin Core regtest fixtures**, generated by script: simple send, send with change, fake change.
+- **Attack corpus** ported from Krux and SeedSigner tests (MIT/Apache, with attribution): lied input amounts (BIP143), outputs exceeding inputs, non-standard sighash, legacy input without `non_witness_utxo`, mixed inputs, mismatched derivation path.
+- **Later:** fuzzing, and differential tests against other signers' parsers, where a divergence means a bug on one side.
+
+Coldcard's firmware is read for reference only: no code or tests are copied, because its license (MIT plus Commons Clause) is incompatible with this crate's.
+
+## Prior art
+
+- **[Krux](https://github.com/selfcustody/krux)** and **[SeedSigner](https://github.com/SeedSigner/seedsigner)**: DIY air-gapped signers in Python. Both implement most of this crate's scope inside the firmware.
+- **[BitBox02](https://github.com/BitBoxSwiss/bitbox02-firmware)** and **[Keystone 3](https://github.com/KeystoneHQ/keystone3-firmware)**: production `no_std` Rust signing logic, tied to their products.
+- **[Coldcard](https://github.com/Coldcard/firmware)**: reference for configurable policy (`fee_limit`, HSM rules).
+- **[Ledger app-bitcoin-new](https://github.com/LedgerHQ/app-bitcoin-new)**: reference for BIP388 wallet registration.
+- **[BDK](https://github.com/bitcoindevkit/bdk)**: a wallet for coordinators; doesn't build on bare metal.
