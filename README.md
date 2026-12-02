@@ -16,6 +16,10 @@ Every air-gapped signer reimplements this logic today. `psbt-guard` is a reusabl
 
 If it doesn't protect a PSBT, it doesn't belong in `psbt-guard`.
 
+## Design
+
+The decisions behind `psbt-guard`, and why they were made: [docs/design.md](docs/design.md).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
