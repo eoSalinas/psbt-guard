@@ -8,6 +8,6 @@ A signer can't trust the computer that builds its transactions. `psbt-guard` wor
 
 Why it exists and how it will work: [docs/design.md](docs/design.md).
 
-Following along? Star the repo or watch its releases to hear when 0.1.0 ships.
+Like the idea? Give it a star. Want to know when it's usable? Watch its releases.
 
 Building or auditing a signer? Tell us what you need in the [roadmap](TODO-roadmap-issue-url).
