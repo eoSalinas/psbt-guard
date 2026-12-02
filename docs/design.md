@@ -41,19 +41,19 @@ Two things are kept apart:
 ```rust
 /// Always refused. No Policy field can change this.
 pub enum Violation {
-    OutputsExceedInputs,
-    MixedInputPolicies,
-    Malformed,
+    Malformed,                                 // doesn't parse, or breaks BIP174
+    OutputsExceedInputs,                       // the transaction would create money
+    MixedInputPolicies,                        // inputs don't all belong to the wallet's policy
     FakeChange { output: usize },              // claims our derivation, but the script doesn't match
 }
 
 /// Severity comes from the Policy.
 pub enum Concern {
-    UnverifiedInputAmounts,
-    NonStandardSighash { input: usize, sighash: u32 },
-    DerivationPathMismatch { input: usize },
-    HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },
-    ChangeIndexBeyondWindow { output: usize, index: u32 },
+    UnverifiedInputAmounts,                                        // an input amount can't be proven (BIP143)
+    NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
+    DerivationPathMismatch { input: usize },                       // our key, at an unexpected path
+    HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },   // above the Policy's limits
+    ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, but a coordinator may never find it
 }
 
 pub enum Severity { Refuse, Warn, Info }
@@ -69,7 +69,7 @@ pub struct Analysis {
 - **The crate never panics on any PSBT.** Hostile input becomes findings: a PSBT that could crash the signer would let an attacker take it down at will. Fuzzing checks this.
 - **Tests assert the exact finding**, not just "it failed".
 - **`Violation` vs `Concern`.** If everything were configurable, a misconfigured signer could accept anything. A `Violation` cannot be downgraded because there is no field to do it: the compiler protects, not discipline.
-- **Fake change is a `Violation`.** An output that claims our derivation path but whose script doesn't match it is either an attack or a coordinator bug. No context makes accepting it reasonable.
+- **What makes a `Violation`.** No context makes accepting it reasonable: the transaction is invalid, or the PSBT claims something about our wallet that the crate proves false. Anything where a reasonable signer could decide differently is a `Concern`.
 - **Separate from the start.** Merging or splitting these later would break the API, so `0.0.2` already returns `Analysis`, even though severities are fixed until `Policy` arrives.
 
 Every mature signer converged on severities, each in its own way (Krux: exceptions vs booleans; SeedSigner: attacks vs held findings vs warnings; Coldcard: fatal vs warnings plus `fee_limit`). The difference here is making that typed and reusable.
