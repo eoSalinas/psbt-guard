@@ -7,3 +7,6 @@ A signer can't trust the computer that builds its transactions. `psbt-guard` wor
 > **Status:** early design. Nothing is usable yet. Version 0.0.1 on crates.io is a placeholder that reserves the name; the first usable release will be 0.1.0.
 
 Why it exists and how it will work: [docs/design.md](docs/design.md).
+
+Following along? Star the repo or watch its releases to hear when 0.1.0 ships.
+Building or auditing a signer? Tell us what you need in the [roadmap](TODO-roadmap-issue-url).
