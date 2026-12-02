@@ -10,4 +10,4 @@ Why it exists and how it will work: [docs/design.md](docs/design.md).
 
 Like the idea? Give it a star. Want to know when it's usable? Watch its releases.
 
-Building or auditing a signer? Tell us what you need in the [roadmap](TODO-roadmap-issue-url).
+Building or auditing a signer? Tell us what you need in the [roadmap](https://github.com/eoSalinas/psbt-guard/issues/6).
