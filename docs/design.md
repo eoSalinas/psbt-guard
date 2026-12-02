@@ -41,18 +41,19 @@ Two things are kept apart:
 ```rust
 /// Always refused. No Policy field can change this.
 pub enum Violation {
-    OutputsExceedInputs,
-    MixedInputPolicies,
-    Malformed,
+    Malformed,                                 // doesn't parse, or breaks BIP174
+    OutputsExceedInputs,                       // the transaction would create money
+    MixedInputPolicies,                        // inputs don't all belong to the wallet's policy
+    FakeChange { output: usize },              // claims our derivation, but the script doesn't match
 }
 
 /// Severity comes from the Policy.
 pub enum Concern {
-    UnverifiedInputAmounts,
-    NonStandardSighash { input: usize, sighash: u32 },
-    DerivationPathMismatch { input: usize },
-    HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },
-    ChangeIndexBeyondWindow { output: usize, index: u32 },
+    UnverifiedInputAmounts,                                        // an input amount can't be proven (BIP143)
+    NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
+    DerivationPathMismatch { input: usize },                       // our key, at an unexpected path
+    HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },   // above the Policy's limits
+    ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, but a coordinator may never find it
 }
 
 pub enum Severity { Refuse, Warn, Info }
@@ -65,9 +66,11 @@ pub struct Analysis {
 ```
 
 - **Findings are data, never strings.** The signer's UI translates them. The crate carries no text, which also suits `no_std`.
+- **The crate never panics on any PSBT.** Hostile input becomes findings: a PSBT that could crash the signer would let an attacker take it down at will. Fuzzing checks this.
 - **Tests assert the exact finding**, not just "it failed".
 - **`Violation` vs `Concern`.** If everything were configurable, a misconfigured signer could accept anything. A `Violation` cannot be downgraded because there is no field to do it: the compiler protects, not discipline.
-- **Separate from slice 1.** Merging or splitting these later would break the API, so slice 1 already returns `Analysis`, even though severities are fixed until `Policy` arrives.
+- **What makes a `Violation`.** No context makes accepting it reasonable: the transaction is invalid, or the PSBT claims something about our wallet that the crate proves false. Anything where a reasonable signer could decide differently is a `Concern`.
+- **Separate from the start.** Merging or splitting these later would break the API, so `0.0.2` already returns `Analysis`, even though severities are fixed until `Policy` arrives.
 
 Every mature signer converged on severities, each in its own way (Krux: exceptions vs booleans; SeedSigner: attacks vs held findings vs warnings; Coldcard: fatal vs warnings plus `fee_limit`). The difference here is making that typed and reusable.
 
@@ -126,6 +129,8 @@ The same idea applies inside the crate. The rule: never use a claim from the PSB
 - CI builds for `thumbv7em-none-eabihf` from day one. Bringing a crate back to `no_std` after it started depending on `std` is painful.
 - Only building for a target without `std` proves it works. Cargo unifies features: one dependency enabling `std` enables it for the whole graph. That is why `bdk_wallet` doesn't build on bare metal even with `default-features = false`.
 - `bitcoin` 0.32 and `miniscript` 13 build for `thumbv7em-none-eabihf` without `std` (BitBox02 uses `miniscript` this way in production).
+- **`alloc` is required.** `rust-bitcoin`'s `Psbt` is built from `Vec`s, so the signer needs an allocator anyway. Findings use `Vec` too: `heapless` would add a capacity limit, and a full list would mean dropping a finding, without removing the allocator.
+- **Size limits belong to the signer.** Memory is spent on the PSBT, not on the findings. A signer refuses a PSBT too large for its RAM before calling the crate.
 
 ## Arithmetic
 
