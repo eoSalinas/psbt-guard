@@ -103,7 +103,7 @@ docs: explain the check order
 
 Common types are `feat`, `fix`, `docs`, `refactor`, `test`, `build`, `ci` and `chore`, with a lowercase description. Commits inside the branch can be anything; only the title counts.
 
-In the description, say what changed and why, and what you ran to test it. CI checks formatting, lints, tests, the `no_std` build, the minimum Rust version and the title; all of them must pass before merging.
+In the description, say what the PR does and, if the diff doesn't make it obvious, why. The template explains the format. CI checks formatting, lints, tests, the `no_std` build, the minimum Rust version and the title; all of them must pass before merging.
 
 Don't worry about getting everything right the first time. Review is a conversation, and small follow-up commits on the same branch are fine.
 
