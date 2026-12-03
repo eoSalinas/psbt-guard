@@ -45,6 +45,7 @@ pub enum Violation {
     OutputsExceedInputs,                       // the transaction would create money
     MixedInputPolicies,                        // inputs don't all belong to the wallet's policy
     FakeChange { output: usize },              // claims our derivation, but the script doesn't match
+    InconsistentInput { input: usize },        // the PSBT contradicts itself about this input's amount or origin
 }
 
 /// Severity comes from the Policy.
