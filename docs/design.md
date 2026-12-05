@@ -44,6 +44,7 @@ pub enum Violation {
     Malformed,                                 // doesn't parse, or breaks BIP174
     OutputsExceedInputs,                       // the transaction would create money
     MixedInputPolicies,                        // inputs don't all belong to the wallet's policy
+    MissingInputUtxo { input: usize },         // no UTXO: amount and script unknown, nothing to check
     FakeChange { output: usize },              // claims our derivation, but the script doesn't match
     InconsistentInput { input: usize },        // the PSBT contradicts itself about this input's amount or origin
 }
@@ -59,10 +60,21 @@ pub enum Concern {
 
 pub enum Severity { Refuse, Warn, Info }
 
+/// Fields are private: only the crate builds an Analysis.
 pub struct Analysis {
-    pub summary: Summary,
-    pub violations: Vec<Violation>,
-    pub concerns: Vec<(Concern, Severity)>,
+    summary: Option<Summary>,             // None if Malformed or MissingInputUtxo
+    violations: Vec<Violation>,
+    concerns: Vec<(Concern, Severity)>,
+}
+
+/// Output amounts are part of the transaction, so they are facts.
+/// Input amounts are not (BIP143), so the crate says how it knows them.
+pub enum AmountStatus { Verified(Amount), Unverified(Amount) }
+
+pub struct Summary {
+    pub inputs: Vec<Input>,                // PSBT order; Input { amount: AmountStatus }
+    pub outputs: Vec<Output>,              // PSBT order; script, Amount, Spend | Change | SelfTransfer
+    pub fee: Option<AmountStatus>,         // Verified only if every input is
 }
 ```
 
@@ -70,7 +82,9 @@ pub struct Analysis {
 - **The crate never panics on any PSBT.** Hostile input becomes findings: a PSBT that could crash the signer would let an attacker take it down at will. Fuzzing checks this.
 - **Tests assert the exact finding**, not just "it failed".
 - **`Violation` vs `Concern`.** If everything were configurable, a misconfigured signer could accept anything. A `Violation` cannot be downgraded because there is no field to do it: the compiler protects, not discipline.
-- **What makes a `Violation`.** No context makes accepting it reasonable: the transaction is invalid, or the PSBT claims something about our wallet that the crate proves false. Anything where a reasonable signer could decide differently is a `Concern`.
+- **What makes a `Violation`.** No context makes accepting it reasonable: the transaction is invalid, the PSBT claims something about our wallet that the crate proves false, or what is needed to analyse it is missing. Anything where a reasonable signer could decide differently is a `Concern`.
+- **An `Analysis` can't be forged.** Its fields are private and only `analyze()` builds one, because approving an `Analysis` will be what unlocks signing. A hand-built `Analysis` with no violations would bypass the whole check.
+- **A summary is complete or absent.** When the PSBT doesn't parse or an input has no UTXO, there is no summary: an empty or partial one would understate what the transaction does. Violations about outputs are still reported.
 - **Separate from the start.** Merging or splitting these later would break the API, so `0.0.2` already returns `Analysis`, even though severities are fixed until `Policy` arrives.
 
 Every mature signer converged on severities, each in its own way (Krux: exceptions vs booleans; SeedSigner: attacks vs held findings vs warnings; Coldcard: fatal vs warnings plus `fee_limit`). The difference here is making that typed and reusable.
