@@ -43,6 +43,10 @@ impl Analysis {
 ///
 /// Inputs and outputs are listed in the PSBT's order, so a finding's index
 /// is a position in these lists.
+///
+/// The fields are public for reading and destructuring. [`Analysis::summary`]
+/// hands out a shared reference, so the analysis itself can't be changed;
+/// only the crate builds a `Summary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Summary {
@@ -53,10 +57,10 @@ pub struct Summary {
     pub outputs: Vec<Output>,
     /// Inputs minus outputs.
     ///
-    /// [`AmountStatus::Verified`] only if every input amount is verified.
+    /// [`AmountCheck::Verified`] only if every input amount is verified.
     /// `None` when the outputs exceed the inputs
     /// ([`Violation::OutputsExceedInputs`]).
-    pub fee: Option<AmountStatus>,
+    pub fee: Option<AmountCheck>,
 }
 
 /// An input being spent.
@@ -64,7 +68,7 @@ pub struct Summary {
 #[non_exhaustive]
 pub struct Input {
     /// How much it spends, and whether that is proven.
-    pub amount: AmountStatus,
+    pub amount: AmountCheck,
 }
 
 /// An output of the transaction.
@@ -78,7 +82,7 @@ pub struct Output {
     ///
     /// Always a fact: output amounts are part of the transaction, and every
     /// signature commits to them. Input amounts are not, which is why
-    /// [`Input::amount`] is an [`AmountStatus`].
+    /// [`Input::amount`] is an [`AmountCheck`].
     pub amount: Amount,
     /// Whose it is.
     pub kind: OutputKind,
@@ -109,60 +113,13 @@ pub enum OutputKind {
     },
 }
 
-/// How the crate knows an amount.
+/// The result of checking an amount: proven, or only stated by the PSBT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AmountStatus {
+pub enum AmountCheck {
     /// Proven: the full previous transaction was given and its hash matches
     /// the input's txid.
     Verified(Amount),
     /// Stated by the PSBT (`witness_utxo` only); nothing proves it. See
     /// [`Concern::UnverifiedInputAmounts`].
     Unverified(Amount),
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use super::*;
-
-    /// A PSBT that pays an attacker through fake change, with an unproven
-    /// input amount. Shows how tests match on exact findings.
-    #[test]
-    fn matches_findings_of_a_hand_built_analysis() {
-        let analysis = Analysis {
-            summary: Some(Summary {
-                inputs: vec![Input {
-                    amount: AmountStatus::Unverified(Amount::from_sat(100_000)),
-                }],
-                outputs: vec![
-                    Output {
-                        script_pubkey: ScriptBuf::new(),
-                        amount: Amount::from_sat(60_000),
-                        kind: OutputKind::Spend,
-                    },
-                    Output {
-                        script_pubkey: ScriptBuf::new(),
-                        amount: Amount::from_sat(39_000),
-                        kind: OutputKind::Spend,
-                    },
-                ],
-                fee: Some(AmountStatus::Unverified(Amount::from_sat(1_000))),
-            }),
-            violations: vec![Violation::FakeChange { output: 1 }],
-            concerns: vec![(Concern::UnverifiedInputAmounts, Severity::Refuse)],
-        };
-
-        assert_eq!(analysis.violations(), [Violation::FakeChange { output: 1 }]);
-        assert!(
-            analysis.concerns().iter().any(
-                |(c, s)| matches!(c, Concern::UnverifiedInputAmounts) && *s == Severity::Refuse
-            )
-        );
-        let summary = analysis.summary().expect("the PSBT parsed");
-        assert!(matches!(summary.outputs[1].kind, OutputKind::Spend));
-        assert!(
-            matches!(summary.fee, Some(AmountStatus::Unverified(fee)) if fee == Amount::from_sat(1_000))
-        );
-    }
 }

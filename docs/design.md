@@ -69,12 +69,12 @@ pub struct Analysis {
 
 /// Output amounts are part of the transaction, so they are facts.
 /// Input amounts are not (BIP143), so the crate says how it knows them.
-pub enum AmountStatus { Verified(Amount), Unverified(Amount) }
+pub enum AmountCheck { Verified(Amount), Unverified(Amount) }
 
 pub struct Summary {
-    pub inputs: Vec<Input>,                // PSBT order; Input { amount: AmountStatus }
+    pub inputs: Vec<Input>,                // PSBT order; Input { amount: AmountCheck }
     pub outputs: Vec<Output>,              // PSBT order; script, Amount, Spend | Change | SelfTransfer
-    pub fee: Option<AmountStatus>,         // Verified only if every input is
+    pub fee: Option<AmountCheck>,         // Verified only if every input is
 }
 ```
 

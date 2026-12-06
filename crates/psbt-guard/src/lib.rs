@@ -32,7 +32,7 @@ mod analysis;
 mod finding;
 mod wallet;
 
-pub use analysis::{AmountStatus, Analysis, Input, Output, OutputKind, Summary};
+pub use analysis::{AmountCheck, Analysis, Input, Output, OutputKind, Summary};
 pub use finding::{Concern, Severity, Violation};
 pub use wallet::{Wallet, WalletError};
 
@@ -45,6 +45,34 @@ pub use wallet::{Wallet, WalletError};
 ///
 /// Never stops at the first problem: every finding is returned, so the
 /// signer can show all of them.
+///
+/// # Example
+///
+/// ```no_run
+/// use psbt_guard::bitcoin::Network;
+/// use psbt_guard::{analyze, AmountCheck, Violation, Wallet};
+///
+/// let wallet = Wallet::new("wpkh([d34db33f/84'/1'/0']tpub.../<0;1>/*)", Network::Regtest)?;
+/// let psbt: &[u8] = &[/* bytes from the host */];
+/// let analysis = analyze(psbt, &wallet);
+///
+/// for violation in analysis.violations() {
+///     match violation {
+///         Violation::FakeChange { output } => { /* "output {output} is not your change" */ }
+///         Violation::Malformed => { /* "not a valid PSBT" */ }
+///         _ => { /* new findings may be added: refuse anything unknown */ }
+///     }
+/// }
+///
+/// if let Some(summary) = analysis.summary() {
+///     match summary.fee {
+///         Some(AmountCheck::Verified(fee)) => { /* show the fee */ }
+///         Some(AmountCheck::Unverified(fee)) => { /* show it as unproven */ }
+///         None => { /* outputs exceed inputs */ }
+///     }
+/// }
+/// # Ok::<(), psbt_guard::WalletError>(())
+/// ```
 ///
 /// # Panics
 ///
