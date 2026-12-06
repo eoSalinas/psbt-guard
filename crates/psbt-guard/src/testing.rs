@@ -97,6 +97,12 @@ pub(crate) fn previous_tx(script: &ScriptBuf, sats: u64, tag: u32) -> Transactio
 /// A PSBT spending output 0 of each previous transaction to one output of
 /// another wallet. The PSBT inputs are empty: tests fill in what they check.
 pub(crate) fn psbt_spending(previous: &[&Transaction]) -> Psbt {
+    psbt_paying(previous, &[(&their_key(0, 0).script, 1_000)])
+}
+
+/// A PSBT spending output 0 of each previous transaction to `outputs`
+/// (script, sats). The PSBT inputs and outputs are empty.
+pub(crate) fn psbt_paying(previous: &[&Transaction], outputs: &[(&ScriptBuf, u64)]) -> Psbt {
     let input = previous
         .iter()
         .map(|tx| TxIn {
@@ -110,12 +116,22 @@ pub(crate) fn psbt_spending(previous: &[&Transaction]) -> Psbt {
         version: Version::TWO,
         lock_time: LockTime::ZERO,
         input,
-        output: vec![TxOut {
-            value: Amount::from_sat(1_000),
-            script_pubkey: their_key(0, 0).script,
-        }],
+        output: outputs
+            .iter()
+            .map(|(script, sats)| TxOut {
+                value: Amount::from_sat(*sats),
+                script_pubkey: (*script).clone(),
+            })
+            .collect(),
     };
     Psbt::from_unsigned_tx(unsigned).unwrap()
+}
+
+/// Claims `key` as the key behind PSBT output `index`.
+pub(crate) fn claim_output(psbt: &mut Psbt, index: usize, key: &Key) {
+    psbt.outputs[index]
+        .bip32_derivation
+        .insert(key.public_key, key.source.clone());
 }
 
 /// Claims `key` as the key behind PSBT input `index`.

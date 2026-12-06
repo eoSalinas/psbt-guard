@@ -14,8 +14,8 @@
 //! analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
 //! ```
 //!
-//! Status: early. Inputs are verified; outputs and the fee are not yet, so
-//! [`analyze`] is not usable.
+//! Status: early. Inputs are verified and outputs classified; the fee is not
+//! computed yet, so [`analyze`] is not usable.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -31,6 +31,7 @@ pub use bitcoin;
 mod analysis;
 mod finding;
 mod inputs;
+mod outputs;
 mod wallet;
 
 #[cfg(test)]
@@ -84,7 +85,7 @@ use finding::Findings;
 /// # Panics
 ///
 /// Not finished: once the inputs are verified and every amount is known, it
-/// panics until outputs (#13) and the fee (#14) are implemented. A PSBT that
+/// panics until the fee (#14) is implemented. A PSBT that
 /// doesn't parse or has an unknown input amount already returns its
 /// findings. Once finished, it never panics on any input.
 pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
@@ -98,8 +99,9 @@ pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
     };
 
     let secp = Secp256k1::verification_only();
-    let Some(_inputs) = inputs::verify_inputs(&psbt, wallet, &secp, &mut findings) else {
+    let Some(inputs) = inputs::verify_inputs(&psbt, wallet, &secp, &mut findings) else {
         return Analysis::new(None, findings);
     };
-    todo!("classify outputs (#13), compute the fee (#14)")
+    let _outputs = outputs::verify_outputs(inputs, &psbt, wallet, &secp, &mut findings);
+    todo!("compute the fee (#14)")
 }

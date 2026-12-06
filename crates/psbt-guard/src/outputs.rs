@@ -1,0 +1,253 @@
+//! Second stage: classify every output, proving which ones come back to the
+//! wallet.
+//!
+//! The host decides what to label as change. An output is only ours when
+//! deriving the key source the PSBT claims for it, from the wallet's public
+//! key, produces its script. Anything not proven ours is a
+//! [`Spend`](OutputKind::Spend).
+
+use alloc::vec::Vec;
+
+use bitcoin::secp256k1::{Secp256k1, Verification};
+use bitcoin::{Psbt, TxOut, psbt};
+
+use crate::analysis::{Output, OutputKind};
+use crate::finding::{Findings, Violation};
+use crate::inputs::VerifiedInputs;
+use crate::wallet::{Branch, Wallet};
+
+/// The verified inputs and the classified outputs. Only this stage builds
+/// it, from the inputs stage's result.
+#[derive(Debug)]
+pub(crate) struct VerifiedOutputs {
+    #[expect(dead_code, reason = "read by the fee stage, #14")]
+    inputs: VerifiedInputs,
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the fee stage, #14"))]
+    outputs: Vec<Output>,
+}
+
+/// Classifies every output and records what it finds.
+pub(crate) fn verify_outputs<C: Verification>(
+    inputs: VerifiedInputs,
+    psbt: &Psbt,
+    wallet: &Wallet,
+    secp: &Secp256k1<C>,
+    findings: &mut Findings,
+) -> VerifiedOutputs {
+    let txouts = psbt.unsigned_tx.output.iter();
+    let outputs = txouts
+        .zip(&psbt.outputs)
+        .enumerate()
+        .map(|(index, (txout, output))| {
+            let kind = classify(index, txout, output, wallet, secp, findings);
+            Output::new(txout.script_pubkey.clone(), txout.value, kind)
+        })
+        .collect();
+    VerifiedOutputs { inputs, outputs }
+}
+
+/// Proves whose an output is.
+///
+/// A key source naming the wallet's fingerprint is a claim that the output is
+/// ours. If no such claim derives to the output's script, the claim is false:
+/// [`Violation::FakeChange`], and the output is a `Spend`. An output with no
+/// claim is a `Spend` even if its script happens to be ours: the crate
+/// doesn't search the wallet for it.
+fn classify<C: Verification>(
+    index: usize,
+    txout: &TxOut,
+    output: &psbt::Output,
+    wallet: &Wallet,
+    secp: &Secp256k1<C>,
+    findings: &mut Findings,
+) -> OutputKind {
+    let mut claimed = false;
+    for source in output.bip32_derivation.values() {
+        if !wallet.is_claimed_by(source) {
+            continue;
+        }
+        claimed = true;
+        let Some(derived) = wallet.derive(secp, source) else {
+            continue;
+        };
+        if derived.script == txout.script_pubkey {
+            return match derived.branch {
+                Branch::Change => OutputKind::Change {
+                    index: derived.index,
+                },
+                Branch::Receive => OutputKind::SelfTransfer {
+                    index: derived.index,
+                },
+            };
+        }
+    }
+    if claimed {
+        findings.violation(Violation::FakeChange { output: index });
+    }
+    OutputKind::Spend
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use bitcoin::Amount;
+
+    use super::*;
+    use crate::inputs::{parse, verify_inputs};
+    use crate::testing::{
+        Key, claim, claim_output, our_key, previous_tx, psbt_paying, their_key, wallet,
+    };
+
+    /// A PSBT with one proven input of ours paying 1,000 sats to each script.
+    fn paying(scripts: &[&bitcoin::ScriptBuf]) -> Psbt {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let outputs = scripts
+            .iter()
+            .map(|script| (*script, 1_000))
+            .collect::<Vec<_>>();
+        let mut psbt = psbt_paying(&[&prev], &outputs);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &key);
+        psbt
+    }
+
+    /// Serialises the PSBT, parses it back, and runs both stages.
+    fn run(psbt: &Psbt) -> (Vec<Output>, Findings) {
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let wallet = wallet();
+        let secp = Secp256k1::verification_only();
+        let mut findings = Findings::default();
+        let inputs = verify_inputs(&psbt, &wallet, &secp, &mut findings).expect("inputs are known");
+        let verified = verify_outputs(inputs, &psbt, &wallet, &secp, &mut findings);
+        (verified.outputs, findings)
+    }
+
+    fn kinds(outputs: &[Output]) -> Vec<OutputKind> {
+        outputs.iter().map(|output| output.kind.clone()).collect()
+    }
+
+    /// A key whose claimed source is `claimed`, but whose script is `script`.
+    fn claiming(claimed: Key, script: &Key) -> Key {
+        Key {
+            script: script.script.clone(),
+            ..claimed
+        }
+    }
+
+    #[test]
+    fn our_change_branch_is_change() {
+        let change = our_key(1, 4);
+        let mut psbt = paying(&[&their_key(0, 0).script, &change.script]);
+        claim_output(&mut psbt, 1, &change);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(
+            kinds(&outputs),
+            [OutputKind::Spend, OutputKind::Change { index: 4 }]
+        );
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn our_receive_branch_is_a_self_transfer() {
+        let receive = our_key(0, 2);
+        let mut psbt = paying(&[&receive.script]);
+        claim_output(&mut psbt, 0, &receive);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::SelfTransfer { index: 2 }]);
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn an_output_with_no_claim_of_ours_is_a_spend() {
+        let theirs = their_key(1, 0);
+        let mut psbt = paying(&[&theirs.script, &their_key(0, 0).script]);
+        // Their own wallet's derivation says nothing about ours.
+        claim_output(&mut psbt, 0, &theirs);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend, OutputKind::Spend]);
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn our_script_without_a_claim_is_a_spend() {
+        let psbt = paying(&[&our_key(1, 0).script]);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
+        assert!(findings.violations.is_empty());
+    }
+
+    /// Each case claims our wallet for an output whose script our wallet
+    /// doesn't produce at that path.
+    #[test]
+    fn a_false_claim_of_ours_is_fake_change_and_a_spend() {
+        let attacker = their_key(0, 0);
+        let cases = [
+            ("an attacker's script", claiming(our_key(1, 0), &attacker)),
+            (
+                "our key at another index",
+                claiming(our_key(1, 0), &our_key(1, 1)),
+            ),
+            (
+                "our receive key claimed as change",
+                claiming(our_key(1, 0), &our_key(0, 0)),
+            ),
+            ("our seed, outside the branches", our_key(2, 0)),
+        ];
+        for (case, key) in cases {
+            let mut psbt = paying(&[&their_key(0, 1).script, &key.script]);
+            claim_output(&mut psbt, 1, &key);
+
+            let (outputs, findings) = run(&psbt);
+            assert_eq!(
+                kinds(&outputs),
+                [OutputKind::Spend, OutputKind::Spend],
+                "{case}"
+            );
+            assert_eq!(
+                findings.violations,
+                [Violation::FakeChange { output: 1 }],
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_true_claim_wins_over_a_false_one() {
+        let change = our_key(1, 4);
+        let mut psbt = paying(&[&change.script]);
+        claim_output(&mut psbt, 0, &claiming(our_key(1, 9), &change));
+        claim_output(&mut psbt, 0, &change);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Change { index: 4 }]);
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn outputs_keep_their_script_amount_and_order() {
+        let (theirs, change) = (their_key(0, 0), our_key(1, 0));
+        let mut psbt = paying(&[&theirs.script, &change.script]);
+        psbt.unsigned_tx.output[0].value = Amount::from_sat(30_000);
+        psbt.unsigned_tx.output[1].value = Amount::from_sat(19_000);
+        claim_output(&mut psbt, 1, &change);
+
+        let (outputs, _) = run(&psbt);
+        assert_eq!(
+            outputs,
+            vec![
+                Output::new(theirs.script, Amount::from_sat(30_000), OutputKind::Spend),
+                Output::new(
+                    change.script,
+                    Amount::from_sat(19_000),
+                    OutputKind::Change { index: 0 }
+                ),
+            ]
+        );
+    }
+}
