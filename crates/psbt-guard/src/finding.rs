@@ -1,0 +1,86 @@
+//! What the analysis finds: violations, concerns and their severity.
+//!
+//! Findings are data, never strings: the signer's UI translates them.
+
+/// A problem that always refuses the PSBT.
+///
+/// A finding is a `Violation` when no context makes accepting it reasonable:
+/// the transaction is invalid, the PSBT claims something about the wallet
+/// that the crate proves false, or what is needed to analyse it is missing.
+/// No setting can downgrade a `Violation`.
+///
+/// Indices refer to the PSBT's order of inputs or outputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Violation {
+    /// The PSBT doesn't parse, or breaks BIP174.
+    ///
+    /// Nothing else can be checked, so no [`Summary`](crate::Summary) is
+    /// returned.
+    Malformed,
+    /// The outputs add up to more than the inputs: the transaction would
+    /// create money, and no node would accept it.
+    OutputsExceedInputs,
+    /// Not every input belongs to the wallet's policy.
+    ///
+    /// A signer that signs only some inputs can be tricked into helping a
+    /// transaction whose other inputs it cannot judge.
+    MixedInputPolicies,
+    /// An input has neither `witness_utxo` nor `non_witness_utxo`.
+    ///
+    /// Its amount and script are unknown: the crate can't prove it is ours,
+    /// compute the fee, or sign it (the segwit sighash commits to the
+    /// amount). No [`Summary`](crate::Summary) is returned.
+    MissingInputUtxo {
+        /// The input with no UTXO.
+        input: usize,
+    },
+    /// An output claims to be ours (it carries our derivation), but deriving
+    /// that path from the wallet doesn't produce its script.
+    ///
+    /// This is how a hostile host disguises a payment to an attacker as
+    /// change. The output is classified as
+    /// [`OutputKind::Spend`](crate::OutputKind::Spend).
+    FakeChange {
+        /// The output that claims to be change.
+        output: usize,
+    },
+    /// The PSBT contradicts itself about an input's amount or origin, for
+    /// example `witness_utxo` disagrees with `non_witness_utxo`, or the
+    /// previous transaction's hash doesn't match the input's txid.
+    InconsistentInput {
+        /// The contradictory input.
+        input: usize,
+    },
+}
+
+/// A problem whose handling depends on the signer's context.
+///
+/// Each `Concern` comes with a [`Severity`]. Until `Policy` arrives, the
+/// severities are fixed to those of the strictest policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Concern {
+    /// At least one input amount is stated by the PSBT but not proven.
+    ///
+    /// A segwit v0 signature commits only to its own input's amount
+    /// (BIP143). With two or more inputs, a host can lie about amounts in
+    /// two signing sessions and combine the signatures, so the real fee is
+    /// far higher than shown. Only the full previous transaction
+    /// (`non_witness_utxo`) proves an amount. Many coordinators don't send
+    /// it, so some signers warn instead of refusing.
+    ///
+    /// Severity: [`Severity::Refuse`].
+    UnverifiedInputAmounts,
+}
+
+/// What the signer does with a [`Concern`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Severity {
+    /// Refuse to sign.
+    Refuse,
+    /// Sign only after the user acknowledges the concern.
+    Warn,
+    /// Show it; nothing to acknowledge.
+    Info,
+}
