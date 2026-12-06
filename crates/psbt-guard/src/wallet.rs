@@ -2,11 +2,11 @@
 
 use alloc::string::String;
 use core::fmt;
-
 use core::str::FromStr;
 
-use bitcoin::bip32::ChildNumber;
-use bitcoin::{Network, NetworkKind};
+use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpub};
+use bitcoin::secp256k1::{Secp256k1, Verification};
+use bitcoin::{Network, NetworkKind, ScriptBuf};
 use miniscript::descriptor::{DescriptorMultiXKey, DescriptorSecretKey, Wildcard};
 use miniscript::{Descriptor, DescriptorPublicKey};
 
@@ -16,7 +16,12 @@ use miniscript::{Descriptor, DescriptorPublicKey};
 /// descriptor once, so nothing downstream checks it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wallet {
-    descriptor: Descriptor<DescriptorPublicKey>,
+    /// The master key fingerprint from the key origin.
+    fingerprint: Fingerprint,
+    /// The path from the master key to `xpub`, from the key origin.
+    origin: DerivationPath,
+    /// The account key; addresses are `xpub/<branch>/<index>`.
+    xpub: Xpub,
     network: Network,
 }
 
@@ -64,19 +69,23 @@ impl Wallet {
         if !has_origin {
             return Err(WalletError::MissingOrigin);
         }
-        let DescriptorPublicKey::MultiXPub(xkey) = &key else {
+        let DescriptorPublicKey::MultiXPub(xkey) = key else {
             return Err(WalletError::NotMultipath);
         };
-        if !is_receive_and_change(xkey) {
+        if !is_receive_and_change(&xkey) {
             return Err(WalletError::NotMultipath);
         }
         if xkey.xkey.network != NetworkKind::from(network) {
             return Err(WalletError::NetworkMismatch);
         }
+        let Some((fingerprint, origin)) = xkey.origin else {
+            return Err(WalletError::MissingOrigin);
+        };
 
-        let descriptor = Descriptor::new_wpkh(key).map_err(|_| WalletError::Parse)?;
         Ok(Wallet {
-            descriptor,
+            fingerprint,
+            origin,
+            xpub: xkey.xkey,
             network,
         })
     }
@@ -86,6 +95,60 @@ impl Wallet {
     pub fn network(&self) -> Network {
         self.network
     }
+
+    /// Proves a key source a PSBT claims is ours: derives the claimed path
+    /// and returns where it sits in the wallet and the script it produces.
+    ///
+    /// `None` when the source isn't this wallet's master fingerprint, or the
+    /// path isn't `origin/<0 or 1>/<unhardened index>`. The caller compares
+    /// the script with the one actually spent or paid to: a claimed path
+    /// proves nothing until its script matches.
+    pub(crate) fn derive<C: Verification>(
+        &self,
+        secp: &Secp256k1<C>,
+        (fingerprint, path): &KeySource,
+    ) -> Option<Derived> {
+        if *fingerprint != self.fingerprint {
+            return None;
+        }
+        let rest = path.as_ref().strip_prefix(self.origin.as_ref())?;
+        let [
+            ChildNumber::Normal { index: branch },
+            ChildNumber::Normal { index },
+        ] = *rest
+        else {
+            return None;
+        };
+        let branch = match branch {
+            0 => Branch::Receive,
+            1 => Branch::Change,
+            _ => return None,
+        };
+        let key = self.xpub.derive_pub(secp, &rest).ok()?.to_pub();
+        Some(Derived {
+            branch,
+            index,
+            script: ScriptBuf::new_p2wpkh(&key.wpubkey_hash()),
+        })
+    }
+}
+
+/// Which branch of the wallet a derived key is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Branch {
+    /// `/0/*`: addresses given out to receive.
+    Receive,
+    /// `/1/*`: change.
+    Change,
+}
+
+/// A key the wallet derived for a claimed key source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Derived {
+    pub(crate) branch: Branch,
+    pub(crate) index: u32,
+    /// The P2WPKH script of the derived key.
+    pub(crate) script: ScriptBuf,
 }
 
 /// Whether the key ends in exactly `/<0;1>/*`: receive branch, change branch,
@@ -147,23 +210,10 @@ mod tests {
     use alloc::format;
     use alloc::string::{String, ToString};
 
-    use bitcoin::bip32::{DerivationPath, Xpriv, Xpub};
-    use bitcoin::secp256k1::Secp256k1;
+    use bitcoin::bip32::Xpriv;
 
     use super::*;
-
-    /// The account key at m/84'/1'/0' of a fixed seed, as the origin and the
-    /// extended public and private keys. Built at test time so no key
-    /// material is hard-coded.
-    fn account(network: NetworkKind) -> (String, Xpub, Xpriv) {
-        let secp = Secp256k1::new();
-        let master = Xpriv::new_master(network, &[7; 32]).unwrap();
-        let path = DerivationPath::from_str("m/84'/1'/0'").unwrap();
-        let xpriv = master.derive_priv(&secp, &path).unwrap();
-        let xpub = Xpub::from_priv(&secp, &xpriv);
-        let origin = format!("[{}/84'/1'/0']", master.fingerprint(&secp));
-        (origin, xpub, xpriv)
-    }
+    use crate::testing::account;
 
     fn testnet() -> (String, Xpub, Xpriv) {
         account(NetworkKind::Test)

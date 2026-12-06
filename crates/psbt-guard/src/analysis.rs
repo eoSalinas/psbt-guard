@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use bitcoin::{Amount, ScriptBuf};
 
-use crate::finding::{Concern, Severity, Violation};
+use crate::finding::{Concern, Findings, Severity, Violation};
 
 /// Everything [`analyze`](crate::analyze) found out about a PSBT.
 ///
@@ -22,8 +22,10 @@ impl Analysis {
     /// What the transaction does, if it could be worked out.
     ///
     /// `None` when the PSBT doesn't parse ([`Violation::Malformed`]) or an
-    /// input has no UTXO ([`Violation::MissingInputUtxo`]): the crate only
-    /// shows a complete, verified picture.
+    /// input's amount is unknown: it has no UTXO
+    /// ([`Violation::MissingInputUtxo`]), or its only UTXO contradicts the
+    /// input ([`Violation::InconsistentInput`]). The crate only shows a
+    /// complete picture.
     pub fn summary(&self) -> Option<&Summary> {
         self.summary.as_ref()
     }
@@ -36,6 +38,15 @@ impl Analysis {
     /// Problems whose handling depends on context, each with its severity.
     pub fn concerns(&self) -> &[(Concern, Severity)] {
         &self.concerns
+    }
+
+    /// Builds the result from what the stages found.
+    pub(crate) fn new(summary: Option<Summary>, findings: Findings) -> Analysis {
+        Analysis {
+            summary,
+            violations: findings.violations,
+            concerns: findings.concerns,
+        }
     }
 }
 
@@ -69,6 +80,12 @@ pub struct Summary {
 pub struct Input {
     /// How much it spends, and whether that is proven.
     pub amount: AmountCheck,
+}
+
+impl Input {
+    pub(crate) fn new(amount: AmountCheck) -> Input {
+        Input { amount }
+    }
 }
 
 /// An output of the transaction.
@@ -116,8 +133,14 @@ pub enum OutputKind {
 /// The result of checking an amount: proven, or only stated by the PSBT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AmountCheck {
-    /// Proven: the full previous transaction was given and its hash matches
-    /// the input's txid.
+    /// Proven, one of two ways:
+    ///
+    /// - the full previous transaction was given and its hash matches the
+    ///   input's txid;
+    /// - the transaction has a single input: its signature commits to the
+    ///   amount, so a false amount only makes the signature invalid.
+    ///
+    /// A fee is `Verified` when every input amount is.
     Verified(Amount),
     /// Stated by the PSBT (`witness_utxo` only); nothing proves it. See
     /// [`Concern::UnverifiedInputAmounts`].

@@ -14,8 +14,8 @@
 //! analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
 //! ```
 //!
-//! Status: early design. The types are defined; the analysis is not
-//! implemented yet.
+//! Status: early. Inputs are verified; outputs and the fee are not yet, so
+//! [`analyze`] is not usable.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -30,11 +30,18 @@ pub use bitcoin;
 
 mod analysis;
 mod finding;
+mod inputs;
 mod wallet;
+
+#[cfg(test)]
+mod testing;
 
 pub use analysis::{AmountCheck, Analysis, Input, Output, OutputKind, Summary};
 pub use finding::{Concern, Severity, Violation};
 pub use wallet::{Wallet, WalletError};
+
+use bitcoin::secp256k1::Secp256k1;
+use finding::Findings;
 
 /// Analyses a PSBT against a wallet and reports what it really does.
 ///
@@ -76,9 +83,23 @@ pub use wallet::{Wallet, WalletError};
 ///
 /// # Panics
 ///
-/// Not implemented yet: always panics. Once implemented, it never panics on
-/// any input.
+/// Not finished: once the inputs are verified and every amount is known, it
+/// panics until outputs (#13) and the fee (#14) are implemented. A PSBT that
+/// doesn't parse or has an unknown input amount already returns its
+/// findings. Once finished, it never panics on any input.
 pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
-    let _ = (psbt, wallet);
-    todo!("verify inputs (#12), classify outputs (#13), compute the fee (#14)")
+    let mut findings = Findings::default();
+    let psbt = match inputs::parse(psbt) {
+        Ok(psbt) => psbt,
+        Err(violation) => {
+            findings.violation(violation);
+            return Analysis::new(None, findings);
+        }
+    };
+
+    let secp = Secp256k1::verification_only();
+    let Some(_inputs) = inputs::verify_inputs(&psbt, wallet, &secp, &mut findings) else {
+        return Analysis::new(None, findings);
+    };
+    todo!("classify outputs (#13), compute the fee (#14)")
 }
