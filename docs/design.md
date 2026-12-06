@@ -62,7 +62,7 @@ pub enum Severity { Refuse, Warn, Info }
 
 /// Fields are private: only the crate builds an Analysis.
 pub struct Analysis {
-    summary: Option<Summary>,             // None if Malformed or MissingInputUtxo
+    summary: Option<Summary>,             // None if Malformed, or an input's amount is unknown
     violations: Vec<Violation>,
     concerns: Vec<(Concern, Severity)>,
 }
@@ -84,7 +84,7 @@ pub struct Summary {
 - **`Violation` vs `Concern`.** If everything were configurable, a misconfigured signer could accept anything. A `Violation` cannot be downgraded because there is no field to do it: the compiler protects, not discipline.
 - **What makes a `Violation`.** No context makes accepting it reasonable: the transaction is invalid, the PSBT claims something about our wallet that the crate proves false, or what is needed to analyse it is missing. Anything where a reasonable signer could decide differently is a `Concern`.
 - **An `Analysis` can't be forged.** Its fields are private and only `analyze()` builds one, because approving an `Analysis` will be what unlocks signing. A hand-built `Analysis` with no violations would bypass the whole check.
-- **A summary is complete or absent.** When the PSBT doesn't parse or an input has no UTXO, there is no summary: an empty or partial one would understate what the transaction does. Violations about outputs are still reported.
+- **A summary is complete or absent.** When the PSBT doesn't parse or an input's amount is unknown (no UTXO, or only one that contradicts the input), there is no summary: an empty or partial one would understate what the transaction does. Violations about outputs are still reported.
 - **Separate from the start.** Merging or splitting these later would break the API, so `0.0.2` already returns `Analysis`, even though severities are fixed until `Policy` arrives.
 
 Every mature signer converged on severities, each in its own way (Krux: exceptions vs booleans; SeedSigner: attacks vs held findings vs warnings; Coldcard: fatal vs warnings plus `fee_limit`). The difference here is making that typed and reusable.
