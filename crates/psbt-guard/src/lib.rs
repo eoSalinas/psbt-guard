@@ -14,8 +14,8 @@
 //! analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
 //! ```
 //!
-//! Status: early. Inputs are verified and outputs classified; the fee is not
-//! computed yet, so [`analyze`] is not usable.
+//! Status: early. [`analyze`] verifies single-sig P2WPKH PSBTs on test
+//! networks; the API may change in any `0.0.x` release.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -29,6 +29,7 @@ extern crate alloc;
 pub use bitcoin;
 
 mod analysis;
+mod fee;
 mod finding;
 mod inputs;
 mod outputs;
@@ -82,12 +83,7 @@ use finding::Findings;
 /// # Ok::<(), psbt_guard::WalletError>(())
 /// ```
 ///
-/// # Panics
-///
-/// Not finished: once the inputs are verified and every amount is known, it
-/// panics until the fee (#14) is implemented. A PSBT that
-/// doesn't parse or has an unknown input amount already returns its
-/// findings. Once finished, it never panics on any input.
+/// Never panics, whatever the bytes: a hostile PSBT becomes findings.
 pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
     let mut findings = Findings::default();
     let psbt = match inputs::parse(psbt) {
@@ -102,6 +98,7 @@ pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
     let Some(inputs) = inputs::verify_inputs(&psbt, wallet, &secp, &mut findings) else {
         return Analysis::new(None, findings);
     };
-    let _outputs = outputs::verify_outputs(inputs, &psbt, wallet, &secp, &mut findings);
-    todo!("compute the fee (#14)")
+    let outputs = outputs::verify_outputs(inputs, &psbt, wallet, &secp, &mut findings);
+    let summary = fee::summarize(outputs, &mut findings);
+    Analysis::new(summary, findings)
 }

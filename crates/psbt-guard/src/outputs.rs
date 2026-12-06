@@ -20,10 +20,15 @@ use crate::wallet::{Branch, Wallet};
 /// it, from the inputs stage's result.
 #[derive(Debug)]
 pub(crate) struct VerifiedOutputs {
-    #[expect(dead_code, reason = "read by the fee stage, #14")]
     inputs: VerifiedInputs,
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the fee stage, #14"))]
     outputs: Vec<Output>,
+}
+
+impl VerifiedOutputs {
+    /// The verified inputs and the classified outputs, in the PSBT's order.
+    pub(crate) fn into_parts(self) -> (VerifiedInputs, Vec<Output>) {
+        (self.inputs, self.outputs)
+    }
 }
 
 /// Classifies every output and records what it finds.
