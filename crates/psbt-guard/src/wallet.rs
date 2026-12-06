@@ -1,8 +1,13 @@
 //! The wallet a PSBT is checked against.
 
+use alloc::string::String;
 use core::fmt;
 
-use bitcoin::Network;
+use core::str::FromStr;
+
+use bitcoin::bip32::ChildNumber;
+use bitcoin::{Network, NetworkKind};
+use miniscript::descriptor::{DescriptorMultiXKey, DescriptorSecretKey, Wildcard};
 use miniscript::{Descriptor, DescriptorPublicKey};
 
 /// A validated wallet: a single-sig P2WPKH descriptor and its network.
@@ -34,13 +39,46 @@ impl Wallet {
     /// # Errors
     ///
     /// A [`WalletError`] naming the first requirement the descriptor fails.
-    ///
-    /// # Panics
-    ///
-    /// Not implemented yet: always panics.
     pub fn new(descriptor: &str, network: Network) -> Result<Wallet, WalletError> {
-        let _ = (descriptor, network);
-        todo!("validate the descriptor")
+        if network == Network::Bitcoin {
+            return Err(WalletError::MainnetUnsupported);
+        }
+
+        // Parse the structure with keys as plain strings first, so a private
+        // key is recognised without ever being parsed into a usable key.
+        let generic = Descriptor::<String>::from_str(descriptor).map_err(|_| WalletError::Parse)?;
+        let Descriptor::Wpkh(wpkh) = generic else {
+            return Err(WalletError::NotWpkh);
+        };
+        let key = wpkh.as_inner();
+        if DescriptorSecretKey::from_str(key).is_ok() {
+            return Err(WalletError::PrivateKey);
+        }
+
+        let key = DescriptorPublicKey::from_str(key).map_err(|_| WalletError::Parse)?;
+        let has_origin = match &key {
+            DescriptorPublicKey::Single(k) => k.origin.is_some(),
+            DescriptorPublicKey::XPub(k) => k.origin.is_some(),
+            DescriptorPublicKey::MultiXPub(k) => k.origin.is_some(),
+        };
+        if !has_origin {
+            return Err(WalletError::MissingOrigin);
+        }
+        let DescriptorPublicKey::MultiXPub(xkey) = &key else {
+            return Err(WalletError::NotMultipath);
+        };
+        if !is_receive_and_change(xkey) {
+            return Err(WalletError::NotMultipath);
+        }
+        if xkey.xkey.network != NetworkKind::from(network) {
+            return Err(WalletError::NetworkMismatch);
+        }
+
+        let descriptor = Descriptor::new_wpkh(key).map_err(|_| WalletError::Parse)?;
+        Ok(Wallet {
+            descriptor,
+            network,
+        })
     }
 
     /// The network the wallet was validated for. Use it to turn an output's
@@ -48,6 +86,19 @@ impl Wallet {
     pub fn network(&self) -> Network {
         self.network
     }
+}
+
+/// Whether the key ends in exactly `/<0;1>/*`: receive branch, change branch,
+/// unhardened wildcard.
+fn is_receive_and_change<K: miniscript::descriptor::InnerXKey>(
+    key: &DescriptorMultiXKey<K>,
+) -> bool {
+    let branch = |index| [ChildNumber::Normal { index }];
+    let paths = key.derivation_paths.paths();
+    key.wildcard == Wildcard::Unhardened
+        && paths.len() == 2
+        && paths[0].as_ref() == branch(0)
+        && paths[1].as_ref() == branch(1)
 }
 
 /// Why a descriptor can't be used as a [`Wallet`].
@@ -90,3 +141,162 @@ impl fmt::Display for WalletError {
 }
 
 impl core::error::Error for WalletError {}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+    use alloc::string::{String, ToString};
+
+    use bitcoin::bip32::{DerivationPath, Xpriv, Xpub};
+    use bitcoin::secp256k1::Secp256k1;
+
+    use super::*;
+
+    /// The account key at m/84'/1'/0' of a fixed seed, as the origin and the
+    /// extended public and private keys. Built at test time so no key
+    /// material is hard-coded.
+    fn account(network: NetworkKind) -> (String, Xpub, Xpriv) {
+        let secp = Secp256k1::new();
+        let master = Xpriv::new_master(network, &[7; 32]).unwrap();
+        let path = DerivationPath::from_str("m/84'/1'/0'").unwrap();
+        let xpriv = master.derive_priv(&secp, &path).unwrap();
+        let xpub = Xpub::from_priv(&secp, &xpriv);
+        let origin = format!("[{}/84'/1'/0']", master.fingerprint(&secp));
+        (origin, xpub, xpriv)
+    }
+
+    fn testnet() -> (String, Xpub, Xpriv) {
+        account(NetworkKind::Test)
+    }
+
+    #[test]
+    fn accepts_a_multipath_wpkh_with_origin() {
+        let (origin, xpub, _) = testnet();
+        let descriptor = format!("wpkh({origin}{xpub}/<0;1>/*)");
+        for network in [Network::Regtest, Network::Signet, Network::Testnet] {
+            let wallet = Wallet::new(&descriptor, network).unwrap();
+            assert_eq!(wallet.network(), network);
+        }
+    }
+
+    #[test]
+    fn accepts_a_valid_checksum() {
+        let (origin, xpub, _) = testnet();
+        let descriptor = format!("wpkh({origin}{xpub}/<0;1>/*)");
+        let with_checksum = Descriptor::<String>::from_str(&descriptor)
+            .unwrap()
+            .to_string();
+        assert!(with_checksum.contains('#'));
+        assert!(Wallet::new(&with_checksum, Network::Regtest).is_ok());
+    }
+
+    #[test]
+    fn refuses_mainnet() {
+        let (origin, xpub, _) = account(NetworkKind::Main);
+        let descriptor = format!("wpkh({origin}{xpub}/<0;1>/*)");
+        assert_eq!(
+            Wallet::new(&descriptor, Network::Bitcoin),
+            Err(WalletError::MainnetUnsupported)
+        );
+    }
+
+    #[test]
+    fn refuses_what_doesnt_parse() {
+        for descriptor in [
+            "",
+            "wpkh(",
+            "not a descriptor",
+            "wpkh([d34db33f/84'/1'/0']tpubnope/<0;1>/*)",
+        ] {
+            assert_eq!(
+                Wallet::new(descriptor, Network::Regtest),
+                Err(WalletError::Parse),
+                "{descriptor}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_wrong_checksum() {
+        let (origin, xpub, _) = testnet();
+        let descriptor = format!("wpkh({origin}{xpub}/<0;1>/*)#aaaaaaaa");
+        assert_eq!(
+            Wallet::new(&descriptor, Network::Regtest),
+            Err(WalletError::Parse)
+        );
+    }
+
+    #[test]
+    fn refuses_other_script_types() {
+        let (origin, xpub, _) = testnet();
+        let key = format!("{origin}{xpub}/<0;1>/*");
+        for descriptor in [
+            format!("pkh({key})"),
+            format!("sh(wpkh({key}))"),
+            format!("tr({key})"),
+            format!("wsh(pk({key}))"),
+        ] {
+            assert_eq!(
+                Wallet::new(&descriptor, Network::Regtest),
+                Err(WalletError::NotWpkh),
+                "{descriptor}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_private_key() {
+        let (origin, _, xpriv) = testnet();
+        let descriptor = format!("wpkh({origin}{xpriv}/<0;1>/*)");
+        assert_eq!(
+            Wallet::new(&descriptor, Network::Regtest),
+            Err(WalletError::PrivateKey)
+        );
+    }
+
+    #[test]
+    fn refuses_a_key_without_origin() {
+        let (_, xpub, _) = testnet();
+        let descriptor = format!("wpkh({xpub}/<0;1>/*)");
+        assert_eq!(
+            Wallet::new(&descriptor, Network::Regtest),
+            Err(WalletError::MissingOrigin)
+        );
+    }
+
+    #[test]
+    fn refuses_anything_but_receive_and_change_branches() {
+        let (origin, xpub, _) = testnet();
+        for derivation in [
+            "/0/*",
+            "/<0;1>",
+            "/<0;1>/*h",
+            "/<1;0>/*",
+            "/<0;1;2>/*",
+            "/<0;2>/*",
+            "/<0h;1h>/*",
+        ] {
+            let descriptor = format!("wpkh({origin}{xpub}{derivation})");
+            assert_eq!(
+                Wallet::new(&descriptor, Network::Regtest),
+                Err(WalletError::NotMultipath),
+                "{derivation}"
+            );
+        }
+        let single = format!("wpkh({origin}{})", xpub.public_key);
+        assert_eq!(
+            Wallet::new(&single, Network::Regtest),
+            Err(WalletError::NotMultipath)
+        );
+    }
+
+    #[test]
+    fn refuses_a_key_for_another_network() {
+        let (origin, xpub, _) = account(NetworkKind::Main);
+        let descriptor = format!("wpkh({origin}{xpub}/<0;1>/*)");
+        assert_eq!(
+            Wallet::new(&descriptor, Network::Regtest),
+            Err(WalletError::NetworkMismatch)
+        );
+    }
+}
