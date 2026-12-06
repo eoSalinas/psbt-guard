@@ -32,6 +32,8 @@ jobs:
         with:
           targets: thumbv7em-none-eabihf
       - uses: Swatinem/rust-cache@v2
+      # secp256k1-sys compiles C, so the target needs a C cross compiler.
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
       - run: cargo build -p psbt-guard --target thumbv7em-none-eabihf
 
   # rust-version in Cargo.toml is a promise; only building with that toolchain
