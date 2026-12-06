@@ -1,0 +1,126 @@
+//! Keys and PSBTs for unit tests. Keys come from a fixed seed at test time,
+//! so no key material is hard-coded.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::str::FromStr;
+
+use bitcoin::absolute::LockTime;
+use bitcoin::bip32::{DerivationPath, KeySource, Xpriv, Xpub};
+use bitcoin::secp256k1::{PublicKey, Secp256k1};
+use bitcoin::transaction::Version;
+use bitcoin::{
+    Amount, Network, NetworkKind, OutPoint, Psbt, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
+    Witness,
+};
+
+use crate::wallet::Wallet;
+
+/// The account key at m/84'/1'/0' of a fixed seed, as the origin and the
+/// extended public and private keys.
+pub(crate) fn account(network: NetworkKind) -> (String, Xpub, Xpriv) {
+    account_from_seed(network, 7)
+}
+
+fn account_from_seed(network: NetworkKind, seed: u8) -> (String, Xpub, Xpriv) {
+    let secp = Secp256k1::new();
+    let master = Xpriv::new_master(network, &[seed; 32]).unwrap();
+    let path = DerivationPath::from_str("m/84'/1'/0'").unwrap();
+    let xpriv = master.derive_priv(&secp, &path).unwrap();
+    let xpub = Xpub::from_priv(&secp, &xpriv);
+    let origin = format!("[{}/84'/1'/0']", master.fingerprint(&secp));
+    (origin, xpub, xpriv)
+}
+
+/// The regtest wallet of [`account`].
+pub(crate) fn wallet() -> Wallet {
+    let (origin, xpub, _) = account(NetworkKind::Test);
+    Wallet::new(&format!("wpkh({origin}{xpub}/<0;1>/*)"), Network::Regtest).unwrap()
+}
+
+/// A key at `<branch>/<index>` of an account, with its P2WPKH script and the
+/// key source a PSBT would claim for it.
+pub(crate) struct Key {
+    pub(crate) script: ScriptBuf,
+    pub(crate) public_key: PublicKey,
+    pub(crate) source: KeySource,
+}
+
+/// A key of [`wallet`].
+pub(crate) fn our_key(branch: u32, index: u32) -> Key {
+    key_of(7, branch, index)
+}
+
+/// A key of another wallet, from a different seed.
+pub(crate) fn their_key(branch: u32, index: u32) -> Key {
+    key_of(8, branch, index)
+}
+
+fn key_of(seed: u8, branch: u32, index: u32) -> Key {
+    let secp = Secp256k1::new();
+    let master = Xpriv::new_master(NetworkKind::Test, &[seed; 32]).unwrap();
+    let path = DerivationPath::from_str(&format!("m/84'/1'/0'/{branch}/{index}")).unwrap();
+    let public_key = master
+        .derive_priv(&secp, &path)
+        .unwrap()
+        .private_key
+        .public_key(&secp);
+    let script = ScriptBuf::new_p2wpkh(&bitcoin::CompressedPublicKey(public_key).wpubkey_hash());
+    Key {
+        script,
+        public_key,
+        source: (master.fingerprint(&secp), path),
+    }
+}
+
+/// A previous transaction paying `sats` to `script`. `tag` makes each one
+/// distinct, so each has its own txid.
+pub(crate) fn previous_tx(script: &ScriptBuf, sats: u64, tag: u32) -> Transaction {
+    Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::from_consensus(tag),
+        input: vec![TxIn {
+            previous_output: OutPoint::null(),
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(sats),
+            script_pubkey: script.clone(),
+        }],
+    }
+}
+
+/// A PSBT spending output 0 of each previous transaction to one output of
+/// another wallet. The PSBT inputs are empty: tests fill in what they check.
+pub(crate) fn psbt_spending(previous: &[&Transaction]) -> Psbt {
+    let input = previous
+        .iter()
+        .map(|tx| TxIn {
+            previous_output: OutPoint::new(tx.compute_txid(), 0),
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        })
+        .collect::<Vec<_>>();
+    let unsigned = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input,
+        output: vec![TxOut {
+            value: Amount::from_sat(1_000),
+            script_pubkey: their_key(0, 0).script,
+        }],
+    };
+    Psbt::from_unsigned_tx(unsigned).unwrap()
+}
+
+/// Claims `key` as the key behind PSBT input `index`.
+pub(crate) fn claim(psbt: &mut Psbt, index: usize, key: &Key) {
+    psbt.inputs[index]
+        .bip32_derivation
+        .insert(key.public_key, key.source.clone());
+}

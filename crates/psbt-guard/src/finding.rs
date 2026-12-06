@@ -84,3 +84,26 @@ pub enum Severity {
     /// Show it; nothing to acknowledge.
     Info,
 }
+
+/// The findings collected while the stages run, in the order found.
+#[derive(Debug, Default)]
+pub(crate) struct Findings {
+    pub(crate) violations: alloc::vec::Vec<Violation>,
+    pub(crate) concerns: alloc::vec::Vec<(Concern, Severity)>,
+}
+
+impl Findings {
+    /// Records a violation once: the same finding twice says nothing new.
+    pub(crate) fn violation(&mut self, violation: Violation) {
+        if !self.violations.contains(&violation) {
+            self.violations.push(violation);
+        }
+    }
+
+    /// Records a concern once, at the given severity.
+    pub(crate) fn concern(&mut self, concern: Concern, severity: Severity) {
+        if !self.concerns.iter().any(|(c, _)| *c == concern) {
+            self.concerns.push((concern, severity));
+        }
+    }
+}

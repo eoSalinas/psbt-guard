@@ -1,0 +1,451 @@
+//! First stage: parse the PSBT and prove what each input spends.
+//!
+//! Later stages reach input data only through [`VerifiedInputs`], which only
+//! this module builds, so nothing downstream can use an amount the PSBT
+//! merely claims as if it were proven.
+
+use alloc::vec::Vec;
+
+use bitcoin::secp256k1::{Secp256k1, Verification};
+use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
+
+use crate::analysis::{AmountCheck, Input};
+use crate::finding::{Concern, Findings, Severity, Violation};
+use crate::wallet::Wallet;
+
+/// Parses the PSBT bytes. Anything `rust-bitcoin` refuses, including
+/// BIP174 rule breaks it checks while parsing, is [`Violation::Malformed`].
+pub(crate) fn parse(bytes: &[u8]) -> Result<Psbt, Violation> {
+    Psbt::deserialize(bytes).map_err(|_| Violation::Malformed)
+}
+
+/// The inputs, each proven to belong to the wallet or reported, with an
+/// amount whose proof is recorded.
+#[derive(Debug)]
+pub(crate) struct VerifiedInputs {
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by the fee stage, #14"))]
+    inputs: Vec<Input>,
+}
+
+/// Checks every input and records what it finds.
+///
+/// Returns `None` when an input's amount is unknown, since nothing after
+/// this stage can be computed without it.
+pub(crate) fn verify_inputs<C: Verification>(
+    psbt: &Psbt,
+    wallet: &Wallet,
+    secp: &Secp256k1<C>,
+    findings: &mut Findings,
+) -> Option<VerifiedInputs> {
+    // With one input, its signature commits to its amount (BIP143): a false
+    // amount can only produce an invalid signature. With more, a host can
+    // lie about each amount in a different session and combine signatures.
+    let single = psbt.inputs.len() == 1;
+
+    let mut inputs = Vec::new();
+    let mut complete = true;
+    let mut all_ours = true;
+    let mut any_unverified = false;
+
+    let txins = psbt
+        .unsigned_tx
+        .input
+        .iter()
+        .map(|txin| txin.previous_output);
+    for (index, (outpoint, input)) in txins.zip(&psbt.inputs).enumerate() {
+        let Some(spent) = spent_output(index, outpoint, input, findings) else {
+            complete = false;
+            continue;
+        };
+        if !is_ours(wallet, secp, input, &spent.txout.script_pubkey) {
+            all_ours = false;
+        }
+        let amount = if spent.proven || single {
+            AmountCheck::Verified(spent.txout.value)
+        } else {
+            any_unverified = true;
+            AmountCheck::Unverified(spent.txout.value)
+        };
+        inputs.push(Input::new(amount));
+    }
+
+    if !all_ours {
+        findings.violation(Violation::MixedInputPolicies);
+    }
+    if any_unverified {
+        findings.concern(Concern::UnverifiedInputAmounts, Severity::Refuse);
+    }
+    complete.then_some(VerifiedInputs { inputs })
+}
+
+/// The output an input spends, and whether the previous transaction proves it.
+struct Spent {
+    txout: TxOut,
+    proven: bool,
+}
+
+/// Works out the output an input spends, from `non_witness_utxo` when it is
+/// consistent and from `witness_utxo` otherwise.
+fn spent_output(
+    index: usize,
+    outpoint: OutPoint,
+    input: &psbt::Input,
+    findings: &mut Findings,
+) -> Option<Spent> {
+    let claimed = input.witness_utxo.as_ref();
+    let Some(previous) = &input.non_witness_utxo else {
+        return match claimed {
+            Some(txout) => Some(Spent {
+                txout: txout.clone(),
+                proven: false,
+            }),
+            None => {
+                findings.violation(Violation::MissingInputUtxo { input: index });
+                None
+            }
+        };
+    };
+
+    // The previous transaction proves the amount only if it is the one the
+    // input spends, and has the output the input names.
+    let proven = (previous.compute_txid() == outpoint.txid)
+        .then(|| previous.output.get(usize::try_from(outpoint.vout).ok()?))
+        .flatten();
+    match proven {
+        Some(txout) => {
+            if claimed.is_some_and(|claimed| claimed != txout) {
+                findings.violation(Violation::InconsistentInput { input: index });
+            }
+            Some(Spent {
+                txout: txout.clone(),
+                proven: true,
+            })
+        }
+        None => {
+            findings.violation(Violation::InconsistentInput { input: index });
+            claimed.map(|txout| Spent {
+                txout: txout.clone(),
+                proven: false,
+            })
+        }
+    }
+}
+
+/// Whether one of the key sources the input claims derives, in this wallet,
+/// to the script the input spends.
+fn is_ours<C: Verification>(
+    wallet: &Wallet,
+    secp: &Secp256k1<C>,
+    input: &psbt::Input,
+    script: &ScriptBuf,
+) -> bool {
+    input
+        .bip32_derivation
+        .values()
+        .filter_map(|source| wallet.derive(secp, source))
+        .any(|derived| derived.script == *script)
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use bitcoin::Amount;
+
+    use super::*;
+    use crate::testing::{claim, our_key, previous_tx, psbt_spending, their_key, wallet};
+
+    /// Serialises the PSBT, parses it back as a signer would receive it, and
+    /// runs the stage.
+    fn run(psbt: &Psbt) -> (Option<VerifiedInputs>, Findings) {
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let mut findings = Findings::default();
+        let secp = Secp256k1::verification_only();
+        let verified = verify_inputs(&psbt, &wallet(), &secp, &mut findings);
+        (verified, findings)
+    }
+
+    fn amounts(verified: &VerifiedInputs) -> Vec<AmountCheck> {
+        verified.inputs.iter().map(|input| input.amount).collect()
+    }
+
+    fn sats(n: u64) -> Amount {
+        Amount::from_sat(n)
+    }
+
+    #[test]
+    fn refuses_what_doesnt_parse() {
+        let valid = {
+            let prev = previous_tx(&our_key(0, 0).script, 50_000, 1);
+            psbt_spending(&[&prev]).serialize()
+        };
+        for bytes in [
+            &b""[..],
+            b"psbt",
+            b"not a psbt at all",
+            &valid[..valid.len() - 1],
+        ] {
+            assert_eq!(parse(bytes).unwrap_err(), Violation::Malformed);
+        }
+    }
+
+    #[test]
+    fn a_single_input_with_only_witness_utxo_is_verified() {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].witness_utxo = Some(prev.output[0].clone());
+        claim(&mut psbt, 0, &key);
+
+        let (verified, findings) = run(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [AmountCheck::Verified(sats(50_000))]
+        );
+        assert!(findings.violations.is_empty());
+        assert!(findings.concerns.is_empty());
+    }
+
+    #[test]
+    fn several_inputs_with_only_witness_utxo_are_unverified() {
+        let (a, b) = (our_key(0, 0), our_key(1, 3));
+        let (prev_a, prev_b) = (
+            previous_tx(&a.script, 50_000, 1),
+            previous_tx(&b.script, 20_000, 2),
+        );
+        let mut psbt = psbt_spending(&[&prev_a, &prev_b]);
+        psbt.inputs[0].witness_utxo = Some(prev_a.output[0].clone());
+        psbt.inputs[1].witness_utxo = Some(prev_b.output[0].clone());
+        claim(&mut psbt, 0, &a);
+        claim(&mut psbt, 1, &b);
+
+        let (verified, findings) = run(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Unverified(sats(50_000)),
+                AmountCheck::Unverified(sats(20_000))
+            ]
+        );
+        assert!(findings.violations.is_empty());
+        assert_eq!(
+            findings.concerns,
+            [(Concern::UnverifiedInputAmounts, Severity::Refuse)]
+        );
+    }
+
+    #[test]
+    fn non_witness_utxo_proves_the_amounts() {
+        let (a, b) = (our_key(0, 0), our_key(1, 3));
+        let (prev_a, prev_b) = (
+            previous_tx(&a.script, 50_000, 1),
+            previous_tx(&b.script, 20_000, 2),
+        );
+        let mut psbt = psbt_spending(&[&prev_a, &prev_b]);
+        psbt.inputs[0].non_witness_utxo = Some(prev_a.clone());
+        psbt.inputs[1].non_witness_utxo = Some(prev_b.clone());
+        psbt.inputs[1].witness_utxo = Some(prev_b.output[0].clone());
+        claim(&mut psbt, 0, &a);
+        claim(&mut psbt, 1, &b);
+
+        let (verified, findings) = run(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Verified(sats(50_000)),
+                AmountCheck::Verified(sats(20_000))
+            ]
+        );
+        assert!(findings.violations.is_empty());
+        assert!(findings.concerns.is_empty());
+    }
+
+    #[test]
+    fn one_unproven_input_among_several_is_a_concern() {
+        let (a, b) = (our_key(0, 0), our_key(0, 1));
+        let (prev_a, prev_b) = (
+            previous_tx(&a.script, 50_000, 1),
+            previous_tx(&b.script, 20_000, 2),
+        );
+        let mut psbt = psbt_spending(&[&prev_a, &prev_b]);
+        psbt.inputs[0].non_witness_utxo = Some(prev_a.clone());
+        psbt.inputs[1].witness_utxo = Some(prev_b.output[0].clone());
+        claim(&mut psbt, 0, &a);
+        claim(&mut psbt, 1, &b);
+
+        let (verified, findings) = run(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Verified(sats(50_000)),
+                AmountCheck::Unverified(sats(20_000))
+            ]
+        );
+        assert_eq!(
+            findings.concerns,
+            [(Concern::UnverifiedInputAmounts, Severity::Refuse)]
+        );
+    }
+
+    #[test]
+    fn a_previous_transaction_with_another_txid_is_inconsistent() {
+        let (a, b) = (our_key(0, 0), our_key(0, 1));
+        let (prev_a, prev_b) = (
+            previous_tx(&a.script, 50_000, 1),
+            previous_tx(&b.script, 20_000, 2),
+        );
+        let impostor = previous_tx(&a.script, 90_000, 3);
+        let mut psbt = psbt_spending(&[&prev_a, &prev_b]);
+        psbt.inputs[0].non_witness_utxo = Some(impostor);
+        psbt.inputs[0].witness_utxo = Some(prev_a.output[0].clone());
+        psbt.inputs[1].non_witness_utxo = Some(prev_b.clone());
+        claim(&mut psbt, 0, &a);
+        claim(&mut psbt, 1, &b);
+
+        let (verified, findings) = run(&psbt);
+        // The impostor proves nothing; the claimed witness_utxo is all that's left.
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Unverified(sats(50_000)),
+                AmountCheck::Verified(sats(20_000))
+            ]
+        );
+        assert_eq!(
+            findings.violations,
+            [Violation::InconsistentInput { input: 0 }]
+        );
+    }
+
+    #[test]
+    fn an_unknown_amount_leaves_no_inputs() {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(previous_tx(&key.script, 50_000, 9));
+        claim(&mut psbt, 0, &key);
+
+        let (verified, findings) = run(&psbt);
+        assert!(verified.is_none());
+        assert_eq!(
+            findings.violations,
+            [Violation::InconsistentInput { input: 0 }]
+        );
+    }
+
+    #[test]
+    fn witness_utxo_contradicting_the_previous_transaction_is_inconsistent() {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        psbt.inputs[0].witness_utxo = Some(TxOut {
+            value: sats(5_000),
+            script_pubkey: key.script.clone(),
+        });
+        claim(&mut psbt, 0, &key);
+
+        let (verified, findings) = run(&psbt);
+        // The proven amount wins over the claimed one.
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [AmountCheck::Verified(sats(50_000))]
+        );
+        assert_eq!(
+            findings.violations,
+            [Violation::InconsistentInput { input: 0 }]
+        );
+    }
+
+    #[test]
+    fn an_input_with_no_utxo_leaves_no_inputs() {
+        let (a, b) = (our_key(0, 0), our_key(0, 1));
+        let (prev_a, prev_b) = (
+            previous_tx(&a.script, 50_000, 1),
+            previous_tx(&b.script, 20_000, 2),
+        );
+        let mut psbt = psbt_spending(&[&prev_a, &prev_b]);
+        psbt.inputs[0].non_witness_utxo = Some(prev_a.clone());
+        claim(&mut psbt, 0, &a);
+        claim(&mut psbt, 1, &b);
+
+        let (verified, findings) = run(&psbt);
+        assert!(verified.is_none());
+        assert_eq!(
+            findings.violations,
+            [Violation::MissingInputUtxo { input: 1 }]
+        );
+    }
+
+    /// Each case spends a script and claims a key source for it; none is
+    /// proven to be ours.
+    #[test]
+    fn inputs_not_proven_ours_are_mixed_policies() {
+        let cases = [
+            (
+                "another wallet's key",
+                their_key(0, 0).script,
+                Some(their_key(0, 0)),
+            ),
+            (
+                "our key claimed for their script",
+                their_key(0, 0).script,
+                Some(our_key(0, 0)),
+            ),
+            (
+                "our key at another index",
+                our_key(0, 1).script,
+                Some(our_key(0, 0)),
+            ),
+            (
+                "our seed, outside the branches",
+                our_key(2, 0).script,
+                Some(our_key(2, 0)),
+            ),
+            ("no key source", our_key(0, 0).script, None),
+            (
+                "our path under another fingerprint",
+                our_key(0, 0).script,
+                {
+                    let mut key = our_key(0, 0);
+                    key.source.0 = their_key(0, 0).source.0;
+                    Some(key)
+                },
+            ),
+        ];
+        for (case, script, claimed) in cases {
+            let prev = previous_tx(&script, 50_000, 1);
+            let mut psbt = psbt_spending(&[&prev]);
+            psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+            if let Some(key) = &claimed {
+                claim(&mut psbt, 0, key);
+            }
+
+            let (verified, findings) = run(&psbt);
+            assert!(verified.is_some(), "{case}");
+            assert_eq!(
+                findings.violations,
+                [Violation::MixedInputPolicies],
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_inputs_are_reported_once() {
+        let (ours, theirs) = (our_key(1, 0), their_key(0, 0));
+        let prevs = [
+            previous_tx(&ours.script, 50_000, 1),
+            previous_tx(&theirs.script, 20_000, 2),
+            previous_tx(&theirs.script, 30_000, 3),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1], &prevs[2]]);
+        for (index, (prev, key)) in prevs.iter().zip([&ours, &theirs, &theirs]).enumerate() {
+            psbt.inputs[index].non_witness_utxo = Some(prev.clone());
+            claim(&mut psbt, index, key);
+        }
+
+        let (_, findings) = run(&psbt);
+        assert_eq!(findings.violations, vec![Violation::MixedInputPolicies]);
+    }
+}
