@@ -51,7 +51,7 @@ pub enum Violation {
 
 /// Severity comes from the Policy.
 pub enum Concern {
-    UnverifiedInputAmounts,                                        // an input amount can't be proven (BIP143)
+    UnverifiedInputAmounts,                                        // two or more input amounts can't be proven (BIP143)
     NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
     DerivationPathMismatch { input: usize },                       // our key, at an unexpected path
     HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },   // above the Policy's limits

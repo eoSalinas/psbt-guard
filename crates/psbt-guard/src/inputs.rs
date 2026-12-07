@@ -43,15 +43,9 @@ pub(crate) fn verify_inputs<C: Verification>(
     secp: &Secp256k1<C>,
     findings: &mut Findings,
 ) -> Option<VerifiedInputs> {
-    // With one input, its signature commits to its amount (BIP143): a false
-    // amount can only produce an invalid signature. With more, a host can
-    // lie about each amount in a different session and combine signatures.
-    let single = psbt.inputs.len() == 1;
-
-    let mut inputs = Vec::new();
+    let mut spent = Vec::new();
     let mut complete = true;
     let mut all_ours = true;
-    let mut any_unverified = false;
 
     let txins = psbt
         .unsigned_tx
@@ -59,21 +53,34 @@ pub(crate) fn verify_inputs<C: Verification>(
         .iter()
         .map(|txin| txin.previous_output);
     for (index, (outpoint, input)) in txins.zip(&psbt.inputs).enumerate() {
-        let Some(spent) = spent_output(index, outpoint, input, findings) else {
+        let Some(output) = spent_output(index, outpoint, input, findings) else {
             complete = false;
             continue;
         };
-        if !is_ours(wallet, secp, input, &spent.txout.script_pubkey) {
+        if !is_ours(wallet, secp, input, &output.txout.script_pubkey) {
             all_ours = false;
         }
-        let amount = if spent.proven || single {
-            AmountCheck::Verified(spent.txout.value)
-        } else {
-            any_unverified = true;
-            AmountCheck::Unverified(spent.txout.value)
-        };
-        inputs.push(Input::new(amount));
+        spent.push(output);
     }
+
+    // Each input's signature commits to its own amount (BIP143), so a false
+    // amount only makes that signature invalid. The attack needs two
+    // unproven inputs: the host lies about each in a different session and
+    // combines the signatures. With at most one, the only session that
+    // signs it validly shows every amount truthfully.
+    let unproven = spent.iter().filter(|output| !output.proven).count();
+    let any_unverified = unproven >= 2;
+    let inputs = spent
+        .into_iter()
+        .map(|output| {
+            let amount = if output.proven || !any_unverified {
+                AmountCheck::Verified(output.txout.value)
+            } else {
+                AmountCheck::Unverified(output.txout.value)
+            };
+            Input::new(amount)
+        })
+        .collect();
 
     if !all_ours {
         findings.violation(Violation::MixedInputPolicies);
@@ -267,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn one_unproven_input_among_several_is_a_concern() {
+    fn one_unproven_input_among_proven_ones_is_verified() {
         let (a, b) = (our_key(0, 0), our_key(0, 1));
         let (prev_a, prev_b) = (
             previous_tx(&a.script, 50_000, 1),
@@ -280,11 +287,42 @@ mod tests {
         claim(&mut psbt, 1, &b);
 
         let (verified, findings) = run(&psbt);
+        // A lie about the only unproven amount breaks its own signature, and
+        // there is no second one to combine it with.
         assert_eq!(
             amounts(&verified.unwrap()),
             [
                 AmountCheck::Verified(sats(50_000)),
-                AmountCheck::Unverified(sats(20_000))
+                AmountCheck::Verified(sats(20_000))
+            ]
+        );
+        assert!(findings.violations.is_empty());
+        assert!(findings.concerns.is_empty());
+    }
+
+    #[test]
+    fn two_unproven_inputs_among_proven_ones_are_a_concern() {
+        let keys = [our_key(0, 0), our_key(0, 1), our_key(0, 2)];
+        let prevs = [
+            previous_tx(&keys[0].script, 50_000, 1),
+            previous_tx(&keys[1].script, 20_000, 2),
+            previous_tx(&keys[2].script, 10_000, 3),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1], &prevs[2]]);
+        psbt.inputs[0].non_witness_utxo = Some(prevs[0].clone());
+        psbt.inputs[1].witness_utxo = Some(prevs[1].output[0].clone());
+        psbt.inputs[2].witness_utxo = Some(prevs[2].output[0].clone());
+        for (i, key) in keys.iter().enumerate() {
+            claim(&mut psbt, i, key);
+        }
+
+        let (verified, findings) = run(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Verified(sats(50_000)),
+                AmountCheck::Unverified(sats(20_000)),
+                AmountCheck::Unverified(sats(10_000))
             ]
         );
         assert_eq!(
@@ -309,11 +347,12 @@ mod tests {
         claim(&mut psbt, 1, &b);
 
         let (verified, findings) = run(&psbt);
-        // The impostor proves nothing; the claimed witness_utxo is all that's left.
+        // The impostor proves nothing; the claimed witness_utxo is all that's
+        // left. It is the only unproven amount, so its signature still pins it.
         assert_eq!(
             amounts(&verified.unwrap()),
             [
-                AmountCheck::Unverified(sats(50_000)),
+                AmountCheck::Verified(sats(50_000)),
                 AmountCheck::Verified(sats(20_000))
             ]
         );

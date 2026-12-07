@@ -61,14 +61,17 @@ pub enum Violation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Concern {
-    /// At least one input amount is stated by the PSBT but not proven.
+    /// Two or more input amounts are stated by the PSBT but not proven.
     ///
     /// A segwit v0 signature commits only to its own input's amount
-    /// (BIP143). With two or more inputs, a host can lie about amounts in
-    /// two signing sessions and combine the signatures, so the real fee is
-    /// far higher than shown. Only the full previous transaction
-    /// (`non_witness_utxo`) proves an amount. Many coordinators don't send
-    /// it, so some signers warn instead of refusing.
+    /// (BIP143). With two unproven amounts, a host can lie about each in a
+    /// different signing session and combine the signatures, so the real
+    /// fee is far higher than shown. A single unproven amount is safe: see
+    /// [`AmountCheck::Verified`](crate::AmountCheck::Verified).
+    ///
+    /// Only the full previous transaction (`non_witness_utxo`) proves an
+    /// amount. Many coordinators don't send it, so some signers warn instead
+    /// of refusing.
     ///
     /// Severity: [`Severity::Refuse`].
     UnverifiedInputAmounts,

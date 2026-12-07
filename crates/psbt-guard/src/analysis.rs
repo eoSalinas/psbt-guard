@@ -161,8 +161,11 @@ pub enum AmountCheck {
     ///
     /// - the full previous transaction was given and its hash matches the
     ///   input's txid;
-    /// - the transaction has a single input: its signature commits to the
-    ///   amount, so a false amount only makes the signature invalid.
+    /// - it is the only input without that proof: its signature commits to
+    ///   its amount (BIP143), so a false amount only makes the signature
+    ///   invalid, and the attack needs a second unproven amount to combine
+    ///   signatures from different sessions. This covers a transaction with
+    ///   a single input.
     ///
     /// A fee is `Verified` when every input amount is.
     Verified(Amount),
