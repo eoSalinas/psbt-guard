@@ -1,0 +1,65 @@
+name: Release
+
+# Publishes psbt-guard to crates.io when a signed psbt-guard-v* tag is pushed.
+# There is no token: crates.io trusts this workflow file (trusted publishing),
+# and the publish job only runs in the release environment, after a
+# maintainer approves it.
+on:
+  push:
+    tags: ["psbt-guard-v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Checks the tag before anything is built: signed by a maintainer, on a
+  # commit already in main, and naming the version in Cargo.toml.
+  verify-tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch the annotated tag
+        # checkout replaces an annotated tag with a lightweight one, which
+        # carries no signature.
+        run: git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+      - name: Check the tag signature
+        # The signers come from main, not from the tagged commit, so a tag
+        # can't bring its own list.
+        run: |
+          git show origin/main:.github/allowed_signers > "$RUNNER_TEMP/allowed_signers"
+          git -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" verify-tag "$GITHUB_REF_NAME"
+      - name: Check the tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Check the tag matches the crate version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "psbt-guard") | .version')
+          if [ "$GITHUB_REF_NAME" != "psbt-guard-v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match psbt-guard $version in Cargo.toml"
+            exit 1
+          fi
+
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [verify-tag, ci]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      # Exchanged with crates.io for a token that lasts 30 minutes.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish -p psbt-guard
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
