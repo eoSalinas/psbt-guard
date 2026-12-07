@@ -1,0 +1,183 @@
+//! Prints what a PSBT really does, as a signer would show it before signing.
+//!
+//! ```text
+//! cargo run --example summary -- <psbt-file> <descriptor>
+//! ```
+//!
+//! The PSBT file may be binary or base64. The descriptor is the wallet's
+//! public multipath descriptor, e.g. `wpkh([fingerprint/84'/1'/0']tpub.../<0;1>/*)`.
+//! Try it with the regtest fixtures:
+//!
+//! ```text
+//! cargo run --example summary -- \
+//!     crates/psbt-guard/tests/fixtures/regtest/fake-change.psbt \
+//!     "$(cat crates/psbt-guard/tests/fixtures/regtest/wallet.descriptor)"
+//! ```
+//!
+//! The crate returns findings as data; translating them into words is the
+//! signer's job, done here in English.
+
+use std::process::ExitCode;
+use std::{env, fs};
+
+use psbt_guard::bitcoin::base64::Engine;
+use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
+use psbt_guard::bitcoin::{Address, Amount, Network, Script};
+use psbt_guard::{AmountCheck, Concern, OutputKind, Severity, Violation, Wallet, analyze};
+
+/// The network the example runs on: the crate supports test networks only.
+const NETWORK: Network = Network::Regtest;
+
+fn main() -> ExitCode {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let [psbt_file, descriptor] = &args[..] else {
+        eprintln!("usage: cargo run --example summary -- <psbt-file> <descriptor>");
+        return ExitCode::FAILURE;
+    };
+    let wallet = match Wallet::new(descriptor, NETWORK) {
+        Ok(wallet) => wallet,
+        Err(error) => {
+            eprintln!("wallet: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let psbt = match fs::read(psbt_file) {
+        Ok(bytes) => decode(bytes),
+        Err(error) => {
+            eprintln!("{psbt_file}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let analysis = analyze(&psbt, &wallet);
+
+    if let Some(summary) = analysis.summary() {
+        println!("Inputs");
+        for (index, input) in summary.inputs.iter().enumerate() {
+            println!("  #{index}  {}", amount_check(input.amount));
+        }
+        println!("Outputs");
+        for (index, output) in summary.outputs.iter().enumerate() {
+            println!(
+                "  #{index}  {}  {:<16}  {}",
+                btc(output.amount),
+                kind(&output.kind),
+                address(&output.script_pubkey),
+            );
+        }
+        match summary.fee {
+            Some(fee) => println!("Fee\n      {}", amount_check(fee)),
+            None => println!("Fee\n      none: the outputs exceed the inputs"),
+        }
+    } else {
+        println!("No summary: the PSBT can't be analysed.");
+    }
+
+    println!("Findings");
+    let mut refuse = !analysis.violations().is_empty();
+    let mut warn = false;
+    for violation in analysis.violations() {
+        println!("  refuse  {}", describe_violation(violation));
+    }
+    for (concern, severity) in analysis.concerns() {
+        let label = match severity {
+            Severity::Refuse => {
+                refuse = true;
+                "refuse"
+            }
+            Severity::Warn => {
+                warn = true;
+                "warn  "
+            }
+            Severity::Info => "info  ",
+        };
+        println!("  {label}  {}", describe_concern(concern));
+    }
+    if analysis.violations().is_empty() && analysis.concerns().is_empty() {
+        println!("  none");
+    }
+
+    println!();
+    println!(
+        "{}",
+        if refuse {
+            "REFUSED: don't sign this PSBT."
+        } else if warn {
+            "Sign only after confirming the warnings above."
+        } else {
+            "Verified: safe to approve if the outputs are what you meant to send."
+        }
+    );
+    ExitCode::SUCCESS
+}
+
+/// A PSBT file holds raw bytes, which start with the BIP174 magic, or base64.
+fn decode(bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.starts_with(b"psbt\xff") {
+        return bytes;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    // Not base64 either: hand the bytes over, and the crate reports them.
+    STANDARD.decode(text.trim()).unwrap_or(bytes)
+}
+
+/// In whole bitcoin with 8 decimals, from integer satoshis: a float can't
+/// hold every amount up to 21 million bitcoin exactly.
+fn btc(amount: Amount) -> String {
+    let sats = amount.to_sat();
+    let whole = format!("{}.{:08}", sats / 100_000_000, sats % 100_000_000);
+    format!("{whole:>17} BTC")
+}
+
+fn amount_check(check: AmountCheck) -> String {
+    match check {
+        AmountCheck::Verified(amount) => format!("{}  verified", btc(amount)),
+        AmountCheck::Unverified(amount) => format!("{}  NOT verified", btc(amount)),
+    }
+}
+
+fn kind(kind: &OutputKind) -> String {
+    match kind {
+        OutputKind::Spend => "spend".into(),
+        OutputKind::Change { index } => format!("change #{index}"),
+        OutputKind::SelfTransfer { index } => format!("to yourself #{index}"),
+        _ => "unknown".into(),
+    }
+}
+
+fn address(script: &Script) -> String {
+    match Address::from_script(script, NETWORK) {
+        Ok(address) => address.to_string(),
+        Err(_) => format!("script {script}"),
+    }
+}
+
+fn describe_violation(violation: &Violation) -> String {
+    match violation {
+        Violation::Malformed => "Not a valid PSBT.".into(),
+        Violation::OutputsExceedInputs => {
+            "The outputs add up to more than the inputs: no node would accept it.".into()
+        }
+        Violation::MixedInputPolicies => "Some inputs don't belong to this wallet.".into(),
+        Violation::MissingInputUtxo { input } => {
+            format!("Input #{input} doesn't say what it spends: its amount is unknown.")
+        }
+        Violation::FakeChange { output } => {
+            format!("Output #{output} claims to be your change, but it doesn't pay your wallet.")
+        }
+        Violation::InconsistentInput { input } => {
+            format!("The PSBT contradicts itself about input #{input}.")
+        }
+        // New findings may come in any 0.0.x release: refuse what we can't describe.
+        _ => format!("Unknown problem: {violation:?}"),
+    }
+}
+
+fn describe_concern(concern: &Concern) -> String {
+    match concern {
+        Concern::UnverifiedInputAmounts => {
+            "Two or more input amounts can't be proven: the real fee could be far higher.".into()
+        }
+        _ => format!("Unknown concern: {concern:?}"),
+    }
+}
