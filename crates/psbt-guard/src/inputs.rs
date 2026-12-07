@@ -35,14 +35,20 @@ impl VerifiedInputs {
 
 /// Checks every input and records what it finds.
 ///
-/// Returns `None` when an input's amount is unknown, since nothing after
-/// this stage can be computed without it.
+/// Returns `None` when there are no inputs or an input's amount is unknown,
+/// since nothing after this stage can be computed without them.
 pub(crate) fn verify_inputs<C: Verification>(
     psbt: &Psbt,
     wallet: &Wallet,
     secp: &Secp256k1<C>,
     findings: &mut Findings,
 ) -> Option<VerifiedInputs> {
+    // With no inputs, "every input is ours" holds vacuously: refuse instead.
+    if psbt.inputs.is_empty() {
+        findings.violation(Violation::NoInputs);
+        return None;
+    }
+
     let mut spent = Vec::new();
     let mut complete = true;
     let mut all_ours = true;
@@ -166,7 +172,9 @@ mod tests {
     use bitcoin::Amount;
 
     use super::*;
-    use crate::testing::{claim, our_key, previous_tx, psbt_spending, their_key, wallet};
+    use crate::testing::{
+        claim, our_key, previous_tx, psbt_paying, psbt_spending, their_key, wallet,
+    };
 
     /// Serialises the PSBT, parses it back as a signer would receive it, and
     /// runs the stage.
@@ -199,6 +207,16 @@ mod tests {
             &valid[..valid.len() - 1],
         ] {
             assert_eq!(parse(bytes).unwrap_err(), Violation::Malformed);
+        }
+    }
+
+    #[test]
+    fn a_psbt_with_no_inputs_is_refused() {
+        let payee = their_key(0, 0).script;
+        for outputs in [&[][..], &[(&payee, 1_000)][..]] {
+            let (verified, findings) = run(&psbt_paying(&[], outputs));
+            assert!(verified.is_none());
+            assert_eq!(findings.violations, [Violation::NoInputs]);
         }
     }
 

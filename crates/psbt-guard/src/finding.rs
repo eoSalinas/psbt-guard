@@ -18,6 +18,12 @@ pub enum Violation {
     /// Nothing else can be checked, so no [`Summary`](crate::Summary) is
     /// returned.
     Malformed,
+    /// The PSBT has no inputs.
+    ///
+    /// BIP174 allows it, but there is nothing to verify or sign, and "every
+    /// input is ours" would hold vacuously. No [`Summary`](crate::Summary)
+    /// is returned.
+    NoInputs,
     /// The outputs add up to more than the inputs: the transaction would
     /// create money, and no node would accept it.
     OutputsExceedInputs,

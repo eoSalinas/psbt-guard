@@ -42,6 +42,7 @@ Two things are kept apart:
 /// Always refused. No Policy field can change this.
 pub enum Violation {
     Malformed,                                 // doesn't parse, or breaks BIP174
+    NoInputs,                                  // nothing to verify or sign
     OutputsExceedInputs,                       // the transaction would create money
     MixedInputPolicies,                        // inputs don't all belong to the wallet's policy
     MissingInputUtxo { input: usize },         // no UTXO: amount and script unknown, nothing to check
