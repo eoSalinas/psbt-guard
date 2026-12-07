@@ -46,7 +46,8 @@ pub enum Violation {
     OutputsExceedInputs,                       // the transaction would create money
     MixedInputPolicies,                        // inputs don't all belong to the wallet's policy
     MissingInputUtxo { input: usize },         // no UTXO: amount and script unknown, nothing to check
-    FakeChange { output: usize },              // claims our derivation, but the script doesn't match
+    FakeChange { output: usize },              // a key source in our wallet the wallet's keys refute
+    FalseInputClaim { input: usize },          // same, on an input
     InconsistentInput { input: usize },        // the PSBT contradicts itself about this input's amount or origin
 }
 

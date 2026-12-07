@@ -5,8 +5,8 @@ use core::fmt;
 use core::str::FromStr;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpub};
-use bitcoin::secp256k1::{Secp256k1, Verification};
-use bitcoin::{Network, NetworkKind, ScriptBuf};
+use bitcoin::secp256k1::{self, Secp256k1, Verification};
+use bitcoin::{Network, NetworkKind, Script, ScriptBuf};
 use miniscript::descriptor::{DescriptorMultiXKey, DescriptorSecretKey, Wildcard};
 use miniscript::{Descriptor, DescriptorPublicKey};
 
@@ -96,47 +96,64 @@ impl Wallet {
         self.network
     }
 
-    /// Whether a key source claims to be this wallet's: it names the
-    /// wallet's master fingerprint. A claim, not a proof.
-    pub(crate) fn is_claimed_by(&self, (fingerprint, _): &KeySource) -> bool {
-        *fingerprint == self.fingerprint
-    }
-
-    /// Proves a key source a PSBT claims is ours: derives the claimed path
-    /// and returns where it sits in the wallet and the script it produces.
+    /// Checks one key source a PSBT gives for `key` in `script`.
     ///
-    /// `None` when the source isn't this wallet's master fingerprint, or the
-    /// path isn't `origin/<0 or 1>/<unhardened index>`. The caller compares
-    /// the script with the one actually spent or paid to: a claimed path
-    /// proves nothing until its script matches.
-    pub(crate) fn derive<C: Verification>(
+    /// A source naming this wallet's fingerprint under its origin is a claim
+    /// the wallet can prove or refute: the rest of the path must be
+    /// `<0 or 1>/<unhardened index>`, it must derive `key`, and `script` must
+    /// pay `key`. Any other source is about another wallet, possibly of the
+    /// same seed, and proves nothing either way.
+    pub(crate) fn check<C: Verification>(
         &self,
         secp: &Secp256k1<C>,
+        key: &secp256k1::PublicKey,
         (fingerprint, path): &KeySource,
-    ) -> Option<Derived> {
+        script: &Script,
+    ) -> Claim {
         if *fingerprint != self.fingerprint {
-            return None;
+            return Claim::Unrelated;
         }
-        let rest = path.as_ref().strip_prefix(self.origin.as_ref())?;
+        let Some(rest) = path.as_ref().strip_prefix(self.origin.as_ref()) else {
+            return Claim::Unrelated;
+        };
         let [
             ChildNumber::Normal { index: branch },
             ChildNumber::Normal { index },
         ] = *rest
         else {
-            return None;
+            return Claim::False;
         };
         let branch = match branch {
             0 => Branch::Receive,
             1 => Branch::Change,
-            _ => return None,
+            _ => return Claim::False,
         };
-        let key = self.xpub.derive_pub(secp, &rest).ok()?.to_pub();
-        Some(Derived {
-            branch,
-            index,
-            script: ScriptBuf::new_p2wpkh(&key.wpubkey_hash()),
-        })
+        let Ok(derived) = self.xpub.derive_pub(secp, &rest) else {
+            return Claim::False;
+        };
+        let derived = derived.to_pub();
+        if derived.0 != *key || *script != ScriptBuf::new_p2wpkh(&derived.wpubkey_hash()) {
+            return Claim::False;
+        }
+        Claim::Genuine { branch, index }
     }
+}
+
+/// What a key source in a PSBT says about the wallet, once checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// Another fingerprint, or a path outside this wallet's origin: not a
+    /// claim about this wallet.
+    Unrelated,
+    /// The wallet derives the key at that path, and the script pays it.
+    Genuine {
+        /// The branch the path is on.
+        branch: Branch,
+        /// The address index.
+        index: u32,
+    },
+    /// A claim about this wallet that its keys prove false.
+    False,
 }
 
 /// Which branch of the wallet a derived key is on.
@@ -146,15 +163,6 @@ pub(crate) enum Branch {
     Receive,
     /// `/1/*`: change.
     Change,
-}
-
-/// A key the wallet derived for a claimed key source.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Derived {
-    pub(crate) branch: Branch,
-    pub(crate) index: u32,
-    /// The P2WPKH script of the derived key.
-    pub(crate) script: ScriptBuf,
 }
 
 /// Whether the key ends in exactly `/<0;1>/*`: receive branch, change branch,
