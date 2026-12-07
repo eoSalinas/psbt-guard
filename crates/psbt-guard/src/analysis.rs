@@ -88,6 +88,16 @@ impl Input {
     }
 }
 
+impl Output {
+    pub(crate) fn new(script_pubkey: ScriptBuf, amount: Amount, kind: OutputKind) -> Output {
+        Output {
+            script_pubkey,
+            amount,
+            kind,
+        }
+    }
+}
+
 /// An output of the transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

@@ -96,6 +96,12 @@ impl Wallet {
         self.network
     }
 
+    /// Whether a key source claims to be this wallet's: it names the
+    /// wallet's master fingerprint. A claim, not a proof.
+    pub(crate) fn is_claimed_by(&self, (fingerprint, _): &KeySource) -> bool {
+        *fingerprint == self.fingerprint
+    }
+
     /// Proves a key source a PSBT claims is ours: derives the claimed path
     /// and returns where it sits in the wallet and the script it produces.
     ///
