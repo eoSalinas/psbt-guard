@@ -1,8 +1,8 @@
 //! Verify a PSBT against your wallet before signing it.
 //!
-//! A signer receives transactions built by a computer it cannot trust. That
-//! computer can mark an attacker's output as change, hide an absurd fee, or
-//! request a dangerous sighash. `psbt-guard` takes the PSBT and the wallet,
+//! A signer signs transactions built by a computer it can't trust. That
+//! computer can mark an attacker's output as your change, or lie about input
+//! amounts to hide the fee. `psbt-guard` takes the PSBT and your wallet,
 //! works out what the transaction really does, and only signs what it has
 //! verified.
 //!
