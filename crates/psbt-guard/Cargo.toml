@@ -9,6 +9,9 @@ license.workspace = true
 repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
+# The tests need the PSBT corpora and regtest fixtures, which stay in the
+# repository: the package is the library, its example and the licenses.
+exclude = ["tests/"]
 
 [dependencies]
 bitcoin = { version = "0.32", default-features = false }
