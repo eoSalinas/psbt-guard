@@ -166,6 +166,9 @@ fn describe_violation(violation: &Violation) -> String {
         Violation::FakeChange { output } => {
             format!("Output #{output} claims to be your change, but it doesn't pay your wallet.")
         }
+        Violation::FalseInputClaim { input } => {
+            format!("Input #{input} claims a key of your wallet that isn't yours.")
+        }
         Violation::InconsistentInput { input } => {
             format!("The PSBT contradicts itself about input #{input}.")
         }

@@ -41,8 +41,14 @@ pub enum Violation {
         /// The input with no UTXO.
         input: usize,
     },
-    /// An output claims to be ours (it carries our derivation), but deriving
-    /// that path from the wallet doesn't produce its script.
+    /// An output carries a key source in this wallet that the wallet's keys
+    /// refute: its path is not an address of the wallet, doesn't derive the
+    /// key it is given for, or that key isn't the one the output pays.
+    ///
+    /// Every source under the wallet's origin is checked, so a false one is
+    /// caught even next to a genuine one. Sources with another fingerprint,
+    /// or outside the origin (another account of the same seed), are about
+    /// other wallets: the output is then a plain `Spend`, with no finding.
     ///
     /// This is how a hostile host disguises a payment to an attacker as
     /// change. The output is classified as
@@ -50,6 +56,18 @@ pub enum Violation {
     FakeChange {
         /// The output that claims to be change.
         output: usize,
+    },
+    /// An input carries a key source in this wallet that the wallet's keys
+    /// refute: its path is not an address of the wallet, doesn't derive the
+    /// key it is given for, or that key isn't the one the input spends.
+    ///
+    /// The input may still be ours through another, genuine source, but the
+    /// PSBT is lying about the wallet. Sources with another fingerprint, or
+    /// outside this wallet's origin, are about other wallets and aren't
+    /// checked.
+    FalseInputClaim {
+        /// The input with the false key source.
+        input: usize,
     },
     /// The PSBT contradicts itself about an input's amount or origin, for
     /// example `witness_utxo` disagrees with `non_witness_utxo`, or the

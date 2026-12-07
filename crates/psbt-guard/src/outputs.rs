@@ -14,7 +14,7 @@ use bitcoin::{Psbt, TxOut, psbt};
 use crate::analysis::{Output, OutputKind};
 use crate::finding::{Findings, Violation};
 use crate::inputs::VerifiedInputs;
-use crate::wallet::{Branch, Wallet};
+use crate::wallet::{Branch, Claim, Wallet};
 
 /// The verified inputs and the classified outputs. Only this stage builds
 /// it, from the inputs stage's result.
@@ -53,11 +53,13 @@ pub(crate) fn verify_outputs<C: Verification>(
 
 /// Proves whose an output is.
 ///
-/// A key source naming the wallet's fingerprint is a claim that the output is
-/// ours. If no such claim derives to the output's script, the claim is false:
-/// [`Violation::FakeChange`], and the output is a `Spend`. An output with no
-/// claim is a `Spend` even if its script happens to be ours: the crate
-/// doesn't search the wallet for it.
+/// Every key source naming this wallet under its origin is checked. If any is
+/// false, the PSBT is lying about the wallet: [`Violation::FakeChange`], and
+/// the output is a `Spend`. Otherwise a genuine source makes it `Change` or
+/// `SelfTransfer`. Sources about other wallets, even of the same seed, prove
+/// nothing: the output is a `Spend`, shown with its amount leaving, so nothing
+/// is hidden. An output with no source is a `Spend` even if its script happens
+/// to be ours: the crate doesn't search the wallet for it.
 fn classify<C: Verification>(
     index: usize,
     txout: &TxOut,
@@ -66,30 +68,23 @@ fn classify<C: Verification>(
     secp: &Secp256k1<C>,
     findings: &mut Findings,
 ) -> OutputKind {
-    let mut claimed = false;
-    for source in output.bip32_derivation.values() {
-        if !wallet.is_claimed_by(source) {
-            continue;
-        }
-        claimed = true;
-        let Some(derived) = wallet.derive(secp, source) else {
-            continue;
-        };
-        if derived.script == txout.script_pubkey {
-            return match derived.branch {
-                Branch::Change => OutputKind::Change {
-                    index: derived.index,
-                },
-                Branch::Receive => OutputKind::SelfTransfer {
-                    index: derived.index,
-                },
-            };
+    let mut kind = OutputKind::Spend;
+    for (key, source) in &output.bip32_derivation {
+        match wallet.check(secp, key, source, &txout.script_pubkey) {
+            Claim::Unrelated => {}
+            Claim::False => {
+                findings.violation(Violation::FakeChange { output: index });
+                return OutputKind::Spend;
+            }
+            Claim::Genuine { branch, index } => {
+                kind = match branch {
+                    Branch::Change => OutputKind::Change { index },
+                    Branch::Receive => OutputKind::SelfTransfer { index },
+                };
+            }
         }
     }
-    if claimed {
-        findings.violation(Violation::FakeChange { output: index });
-    }
-    OutputKind::Spend
+    kind
 }
 
 #[cfg(test)]
@@ -223,14 +218,42 @@ mod tests {
     }
 
     #[test]
-    fn a_true_claim_wins_over_a_false_one() {
+    fn a_false_claim_next_to_a_true_one_is_fake_change() {
         let change = our_key(1, 4);
         let mut psbt = paying(&[&change.script]);
         claim_output(&mut psbt, 0, &claiming(our_key(1, 9), &change));
         claim_output(&mut psbt, 0, &change);
 
         let (outputs, findings) = run(&psbt);
-        assert_eq!(kinds(&outputs), [OutputKind::Change { index: 4 }]);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
+        assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
+    }
+
+    #[test]
+    fn a_key_that_doesnt_match_its_path_is_fake_change() {
+        let change = our_key(1, 4);
+        let mut psbt = paying(&[&change.script]);
+        claim_output(&mut psbt, 0, &change);
+        let forged = Key {
+            source: our_key(1, 5).source,
+            ..their_key(0, 0)
+        };
+        claim_output(&mut psbt, 0, &claiming(forged, &change));
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
+        assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
+    }
+
+    #[test]
+    fn another_account_of_our_seed_is_a_spend() {
+        let mut other_account = our_key(1, 0);
+        other_account.source.1 = "m/84'/1'/1'/1/0".parse().unwrap();
+        let mut psbt = paying(&[&other_account.script]);
+        claim_output(&mut psbt, 0, &other_account);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
         assert!(findings.violations.is_empty());
     }
 

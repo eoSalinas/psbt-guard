@@ -11,7 +11,7 @@ use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
 
 use crate::analysis::{AmountCheck, Input};
 use crate::finding::{Concern, Findings, Severity, Violation};
-use crate::wallet::Wallet;
+use crate::wallet::{Claim, Wallet};
 
 /// Parses the PSBT bytes. Anything `rust-bitcoin` refuses, including
 /// BIP174 rule breaks it checks while parsing, is [`Violation::Malformed`].
@@ -63,7 +63,14 @@ pub(crate) fn verify_inputs<C: Verification>(
             complete = false;
             continue;
         };
-        if !is_ours(wallet, secp, input, &output.txout.script_pubkey) {
+        if !is_ours(
+            index,
+            wallet,
+            secp,
+            input,
+            &output.txout.script_pubkey,
+            findings,
+        ) {
             all_ours = false;
         }
         spent.push(output);
@@ -150,19 +157,26 @@ fn spent_output(
     }
 }
 
-/// Whether one of the key sources the input claims derives, in this wallet,
-/// to the script the input spends.
+/// Whether a key source the input gives proves, in this wallet, that the
+/// input is ours. A source about this wallet that its keys refute is
+/// [`Violation::FalseInputClaim`].
 fn is_ours<C: Verification>(
+    index: usize,
     wallet: &Wallet,
     secp: &Secp256k1<C>,
     input: &psbt::Input,
     script: &ScriptBuf,
+    findings: &mut Findings,
 ) -> bool {
-    input
-        .bip32_derivation
-        .values()
-        .filter_map(|source| wallet.derive(secp, source))
-        .any(|derived| derived.script == *script)
+    let mut ours = false;
+    for (key, source) in &input.bip32_derivation {
+        match wallet.check(secp, key, source, script) {
+            Claim::Unrelated => {}
+            Claim::False => findings.violation(Violation::FalseInputClaim { input: index }),
+            Claim::Genuine { .. } => ours = true,
+        }
+    }
+    ours
 }
 
 #[cfg(test)]
@@ -173,7 +187,7 @@ mod tests {
 
     use super::*;
     use crate::testing::{
-        claim, our_key, previous_tx, psbt_paying, psbt_spending, their_key, wallet,
+        Key, claim, our_key, previous_tx, psbt_paying, psbt_spending, their_key, wallet,
     };
 
     /// Serialises the PSBT, parses it back as a signer would receive it, and
@@ -441,31 +455,42 @@ mod tests {
     }
 
     /// Each case spends a script and claims a key source for it; none is
-    /// proven to be ours.
+    /// proven to be ours. A source under our origin that our keys refute is
+    /// also a false claim.
     #[test]
     fn inputs_not_proven_ours_are_mixed_policies() {
+        let mixed = [Violation::MixedInputPolicies].as_slice();
+        let refuted = [
+            Violation::FalseInputClaim { input: 0 },
+            Violation::MixedInputPolicies,
+        ]
+        .as_slice();
         let cases = [
             (
                 "another wallet's key",
                 their_key(0, 0).script,
                 Some(their_key(0, 0)),
+                mixed,
             ),
             (
                 "our key claimed for their script",
                 their_key(0, 0).script,
                 Some(our_key(0, 0)),
+                refuted,
             ),
             (
                 "our key at another index",
                 our_key(0, 1).script,
                 Some(our_key(0, 0)),
+                refuted,
             ),
             (
                 "our seed, outside the branches",
                 our_key(2, 0).script,
                 Some(our_key(2, 0)),
+                refuted,
             ),
-            ("no key source", our_key(0, 0).script, None),
+            ("no key source", our_key(0, 0).script, None, mixed),
             (
                 "our path under another fingerprint",
                 our_key(0, 0).script,
@@ -474,9 +499,20 @@ mod tests {
                     key.source.0 = their_key(0, 0).source.0;
                     Some(key)
                 },
+                mixed,
+            ),
+            (
+                "another account of our seed",
+                our_key(0, 0).script,
+                {
+                    let mut key = our_key(0, 0);
+                    key.source.1 = "m/84'/1'/1'/0/0".parse().unwrap();
+                    Some(key)
+                },
+                mixed,
             ),
         ];
-        for (case, script, claimed) in cases {
+        for (case, script, claimed, expected) in cases {
             let prev = previous_tx(&script, 50_000, 1);
             let mut psbt = psbt_spending(&[&prev]);
             psbt.inputs[0].non_witness_utxo = Some(prev.clone());
@@ -486,12 +522,29 @@ mod tests {
 
             let (verified, findings) = run(&psbt);
             assert!(verified.is_some(), "{case}");
-            assert_eq!(
-                findings.violations,
-                [Violation::MixedInputPolicies],
-                "{case}"
-            );
+            assert_eq!(findings.violations, expected, "{case}");
         }
+    }
+
+    #[test]
+    fn a_false_claim_next_to_a_true_one_is_refused() {
+        let ours = our_key(0, 3);
+        let prev = previous_tx(&ours.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &ours);
+        let forged = Key {
+            source: our_key(0, 0).source,
+            ..their_key(0, 0)
+        };
+        claim(&mut psbt, 0, &forged);
+
+        let (verified, findings) = run(&psbt);
+        assert!(verified.is_some());
+        assert_eq!(
+            findings.violations,
+            [Violation::FalseInputClaim { input: 0 }]
+        );
     }
 
     #[test]

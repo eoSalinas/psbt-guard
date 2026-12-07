@@ -20,8 +20,8 @@ that we refused (case 42).
 
 - `NN-*.psbt`: the 59 cases a single-sig P2WPKH wallet can analyse, named after
   the SeedSigner test they come from.
-- `cases.txt`: for each case, the wallet it runs against, whether it runs or
-  waits for an issue, and the findings expected, as `Debug` output.
+- `cases.txt`: for each case, the wallet it runs against and the findings
+  expected, as `Debug` output.
 - `wallet-<fingerprint>.descriptor`: the test seeds' P2WPKH wallets at
   `m/84'/1'/0'`. Most cases use `0fb882ff`; a few use other seeds on purpose
   (a fingerprint collision, a seed that owns no input).
@@ -29,15 +29,16 @@ that we refused (case 42).
   P2PKH), listed in `later/cases.txt` with SeedSigner's result. They wait for
   those wallet types, from 0.0.4, and aren't run yet.
 
-## Waiting for [#39](https://github.com/eoSalinas/psbt-guard/issues/39)
+## Key sources
 
-Twelve cases wait for this issue. Nine carry a false key source next to a
-genuine one: a public key that doesn't match its path, or a path the script
-doesn't pay. SeedSigner refuses them; we don't yet, because one genuine entry
-is enough today. The other three (42, 49, 54) name our fingerprint at a path
-outside this wallet, such as another account; we report `FakeChange`, and
-with #39 they become plain spends. SeedSigner accepts case 42 and refuses 49
-and 54.
+The port found a gap and a false positive in how the crate checked key
+sources, fixed in [#39](https://github.com/eoSalinas/psbt-guard/issues/39).
+Nine cases carry a false key source next to a genuine one: a public key that
+doesn't match its path, or a path the script doesn't pay. They are now
+`FakeChange` on outputs and `FalseInputClaim` on inputs. Three more (42, 49,
+54) name our fingerprint at a path outside this wallet, such as another
+account: they are plain spends, with no finding. SeedSigner accepts case 42
+and refuses 49 and 54.
 
 ## Where we differ from SeedSigner
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use psbt_guard::bitcoin::Network;
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
-use psbt_guard::{Analysis, Concern, Severity, Wallet, analyze};
+use psbt_guard::{Analysis, Concern, Wallet, analyze};
 
 fn vectors() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/seedsigner")
@@ -19,7 +19,6 @@ fn vectors() -> PathBuf {
 struct Case {
     file: String,
     wallet: String,
-    status: String,
     violations: String,
     concerns: String,
 }
@@ -42,12 +41,11 @@ fn cases() -> Vec<Case> {
     manifest(&vectors().join("cases.txt"))
         .into_iter()
         .map(|fields| {
-            let [file, wallet, status, violations, concerns] = <[String; 5]>::try_from(fields)
+            let [file, wallet, violations, concerns] = <[String; 4]>::try_from(fields)
                 .unwrap_or_else(|fields| panic!("bad line in cases.txt: {fields:?}"));
             Case {
                 file,
                 wallet,
-                status,
                 violations,
                 concerns,
             }
@@ -66,17 +64,8 @@ fn analyze_case(case: &Case) -> Analysis {
     analyze(&psbt, &wallet)
 }
 
-fn is_refused(analysis: &Analysis) -> bool {
-    !analysis.violations().is_empty()
-        || (analysis.concerns().iter()).any(|(_, severity)| *severity == Severity::Refuse)
-}
-
 fn check(case: &Case) {
     let analysis = analyze_case(case);
-    if case.violations == "refused" {
-        assert!(is_refused(&analysis), "{}: not refused", case.file);
-        return;
-    }
     let concerns = analysis
         .concerns()
         .iter()
@@ -124,22 +113,6 @@ fn every_file_is_listed_once() {
 }
 
 #[test]
-fn cases_in_scope() {
-    let run = cases()
-        .into_iter()
-        .filter(|case| case.status == "run")
-        .collect::<Vec<_>>();
-    assert_eq!(run.len(), 47);
-    run.iter().for_each(check);
-}
-
-#[test]
-#[ignore = "claim rule: #39 (0.0.2)"]
-fn cases_waiting_for_the_claim_rule() {
-    let waiting = cases()
-        .into_iter()
-        .filter(|case| case.status == "ignore #39")
-        .collect::<Vec<_>>();
-    assert_eq!(waiting.len(), 12);
-    waiting.iter().for_each(check);
+fn every_case() {
+    cases().iter().for_each(check);
 }
