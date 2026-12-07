@@ -1,10 +1,12 @@
 name: CI
 
 # Runs on pull requests; main is meant to change only through them.
-# workflow_dispatch allows a manual run from the Actions tab.
+# workflow_dispatch allows a manual run from the Actions tab, and
+# workflow_call lets release.yml run the same checks on a tag.
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
