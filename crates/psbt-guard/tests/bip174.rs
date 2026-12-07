@@ -58,6 +58,20 @@ fn valid_psbts_parse() {
     }
 }
 
+/// Valid for BIP174, but there is nothing to verify or sign.
+#[test]
+fn valid_psbts_with_no_inputs_are_refused() {
+    let no_inputs = analyze_group("valid", 10)
+        .into_iter()
+        .filter(|(name, _)| name.contains("0-inputs"))
+        .collect::<Vec<_>>();
+    assert_eq!(no_inputs.len(), 2);
+    for (name, analysis) in no_inputs {
+        assert_eq!(analysis.violations(), [Violation::NoInputs], "{name}");
+        assert!(analysis.summary().is_none(), "{name}");
+    }
+}
+
 /// BIP174 expects a signer to refuse these. They parse, so the refusal must
 /// come from another check.
 #[test]

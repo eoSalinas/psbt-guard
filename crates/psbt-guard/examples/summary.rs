@@ -155,6 +155,7 @@ fn address(script: &Script) -> String {
 fn describe_violation(violation: &Violation) -> String {
     match violation {
         Violation::Malformed => "Not a valid PSBT.".into(),
+        Violation::NoInputs => "The PSBT spends nothing: there is nothing to sign.".into(),
         Violation::OutputsExceedInputs => {
             "The outputs add up to more than the inputs: no node would accept it.".into()
         }
