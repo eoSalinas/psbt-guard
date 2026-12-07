@@ -1,0 +1,227 @@
+//! The Krux attack corpus, in `tests/vectors/krux/`. See its README for the
+//! source of each case.
+
+use std::fs;
+use std::path::PathBuf;
+
+use psbt_guard::bitcoin::Network;
+use psbt_guard::bitcoin::base64::Engine;
+use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
+use psbt_guard::{Analysis, Concern, OutputKind, Severity, Violation, Wallet, analyze};
+
+/// The Krux test wallet as P2WPKH, the wallet type 0.0.2 supports.
+const WPKH: &str = "wpkh([73c5da0a/84h/1h/0h]tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M/<0;1>/*)";
+
+fn vectors() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/krux")
+}
+
+fn analyze_case(file: &str, descriptor: &str) -> Analysis {
+    let text = fs::read_to_string(vectors().join(file)).unwrap();
+    let psbt = STANDARD.decode(text.trim()).unwrap();
+    let wallet = Wallet::new(descriptor, Network::Regtest).unwrap();
+    analyze(&psbt, &wallet)
+}
+
+fn concerns(analysis: &Analysis) -> Vec<Concern> {
+    analysis
+        .concerns()
+        .iter()
+        .map(|(concern, _)| concern.clone())
+        .collect()
+}
+
+/// Whether a signer with the default severities refuses the PSBT.
+fn is_refused(analysis: &Analysis) -> bool {
+    !analysis.violations().is_empty()
+        || (analysis.concerns().iter()).any(|(_, severity)| *severity == Severity::Refuse)
+}
+
+/// The descriptor file is the wallet the test uses.
+#[test]
+fn the_descriptor_file_is_the_test_wallet() {
+    let file = fs::read_to_string(vectors().join("wallet.descriptor")).unwrap();
+    assert_eq!(file.trim(), WPKH);
+}
+
+/// Every case in scope for 0.0.2, with the findings it must produce.
+#[test]
+fn cases_in_scope() {
+    use Violation::*;
+    let unverified: &[Concern] = &[Concern::UnverifiedInputAmounts];
+    let cases: &[(&str, &[Violation], &[Concern])] = &[
+        (
+            "01-forged-change-keeps-our-key.psbt",
+            &[FakeChange { output: 0 }],
+            &[],
+        ),
+        (
+            "02-forged-change-lists-other-key.psbt",
+            &[FakeChange { output: 0 }],
+            &[],
+        ),
+        (
+            "03-forged-change-paying-key-first.psbt",
+            &[FakeChange { output: 0 }],
+            &[],
+        ),
+        (
+            "04-forged-change-paying-key-last.psbt",
+            &[FakeChange { output: 0 }],
+            &[],
+        ),
+        (
+            "05-forged-change-receive-path.psbt",
+            &[FakeChange { output: 0 }],
+            &[],
+        ),
+        (
+            "06-fabricated-non-witness-utxo.psbt",
+            &[InconsistentInput { input: 0 }],
+            &[],
+        ),
+        (
+            "07-witness-utxo-contradicting-previous-tx.psbt",
+            &[InconsistentInput { input: 0 }],
+            &[],
+        ),
+        ("08-outputs-exceed-inputs.psbt", &[OutputsExceedInputs], &[]),
+        ("09-no-inputs-no-outputs.psbt", &[NoInputs], &[]),
+        ("10-no-inputs-op-return-output.psbt", &[NoInputs], &[]),
+        ("11-two-unproven-amounts.psbt", &[], unverified),
+        ("12-unproven-amounts-a.psbt", &[], unverified),
+        ("13-unproven-amounts-b.psbt", &[], unverified),
+        ("14-unproven-amounts-c.psbt", &[], unverified),
+        ("15-two-inputs-with-previous-txs.psbt", &[], &[]),
+        ("16-single-unproven-input.psbt", &[], &[]),
+        ("17-zero-fee.psbt", &[], &[]),
+        // Refused for spending a P2PKH input, which isn't this wallet's.
+        (
+            "18-legacy-input-without-previous-tx.psbt",
+            &[MixedInputPolicies],
+            &[],
+        ),
+        ("19-change-at-index-window.psbt", &[], &[]),
+        ("20-self-transfer-at-index-window.psbt", &[], &[]),
+        // Krux refuses any OP_RETURN; one that burns nothing is a plain output here.
+        ("21-op-return-zero-value.psbt", &[], &[]),
+        ("22-sighash-all.psbt", &[], &[]),
+    ];
+    for (file, violations, expected_concerns) in cases {
+        let analysis = analyze_case(file, WPKH);
+        assert_eq!(analysis.violations(), *violations, "{file}");
+        assert_eq!(concerns(&analysis), *expected_concerns, "{file}");
+    }
+}
+
+/// Own outputs at index 1000, the edge of Krux's window, are still ours.
+#[test]
+fn own_outputs_at_the_index_window() {
+    let kinds = |file| {
+        let analysis = analyze_case(file, WPKH);
+        let summary = analysis.summary().expect("a summary");
+        summary
+            .outputs
+            .iter()
+            .map(|o| o.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds("19-change-at-index-window.psbt")[0],
+        OutputKind::Change { index: 1000 }
+    );
+    assert_eq!(
+        kinds("20-self-transfer-at-index-window.psbt")[0],
+        OutputKind::SelfTransfer { index: 1000 }
+    );
+}
+
+#[test]
+#[ignore = "sighash checks: #34 (0.0.3)"]
+fn non_standard_sighash_is_refused() {
+    for file in [
+        "23-sighash-none.psbt",
+        "24-sighash-single.psbt",
+        "25-sighash-all-anyonecanpay.psbt",
+    ] {
+        assert!(is_refused(&analyze_case(file, WPKH)), "{file}");
+    }
+}
+
+#[test]
+#[ignore = "ChangeIndexBeyondWindow: Policy (0.0.5)"]
+fn own_outputs_beyond_the_index_window_are_flagged() {
+    for file in [
+        "26-change-beyond-index-window.psbt",
+        "27-change-at-huge-index.psbt",
+        "28-change-at-huge-index-fake-input-entry.psbt",
+        "29-self-transfer-beyond-index-window.psbt",
+        "30-self-transfer-at-huge-index.psbt",
+        "31-self-transfer-at-huge-index-fake-input-entry.psbt",
+    ] {
+        assert!(!analyze_case(file, WPKH).concerns().is_empty(), "{file}");
+    }
+}
+
+#[test]
+#[ignore = "OP_RETURN burns: #37 (0.0.5)"]
+fn op_return_burning_funds_is_reported() {
+    let analysis = analyze_case("32-op-return-with-value.psbt", WPKH);
+    assert!(!analysis.concerns().is_empty());
+}
+
+#[test]
+#[ignore = "version 2 PSBTs: #31 (0.1.0)"]
+fn version_2_psbts_with_no_inputs_are_refused() {
+    for file in [
+        "33-no-inputs-no-outputs-psbt-v2.psbt",
+        "34-no-inputs-op-return-output-psbt-v2.psbt",
+    ] {
+        let analysis = analyze_case(file, WPKH);
+        assert_eq!(analysis.violations(), [Violation::NoInputs], "{file}");
+    }
+}
+
+#[test]
+#[ignore = "other single-sig wallet types (0.0.4)"]
+fn forged_change_in_other_wallet_types_is_refused() {
+    let wallets = [
+        (
+            "sh(wpkh([73c5da0a/49h/1h/0h]tpubDD7tXK8KeQ3YY83yWq755fHY2JW8Ha8Q765tknUM5rSvjPcGWfUppDFMpQ1ScziKfW3ZNtZvAD7M3u7bSs7HofjTD3KP3YxPK7X6hwV8Rk2/<0;1>/*))",
+            [
+                "35-p2sh-p2wpkh-forged-change-keeps-our-key.psbt",
+                "36-p2sh-p2wpkh-forged-change-lists-other-key.psbt",
+            ],
+        ),
+        (
+            "pkh([73c5da0a/44h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/<0;1>/*)",
+            [
+                "37-p2pkh-forged-change-keeps-our-key.psbt",
+                "38-p2pkh-forged-change-lists-other-key.psbt",
+            ],
+        ),
+        (
+            "tr([73c5da0a/86h/1h/0h]tpubDDfvzhdVV4unsoKt5aE6dcsNsfeWbTgmLZPi8LQDYU2xixrYemMfWJ3BaVneH3u7DBQePdTwhpybaKRU95pi6PMUtLPBJLVQRpzEnjfjZzX/<0;1>/*)",
+            [
+                "39-p2tr-forged-change-keeps-our-key.psbt",
+                "40-p2tr-forged-change-lists-other-key.psbt",
+            ],
+        ),
+    ];
+    for (descriptor, files) in wallets {
+        for file in files {
+            let analysis = analyze_case(file, descriptor);
+            let violations = analysis.violations();
+            assert!(
+                !violations.contains(&Violation::MixedInputPolicies),
+                "{file}"
+            );
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| matches!(v, Violation::FakeChange { .. })),
+                "{file}"
+            );
+        }
+    }
+}
