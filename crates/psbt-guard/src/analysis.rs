@@ -82,6 +82,20 @@ pub struct Input {
     pub amount: AmountCheck,
 }
 
+impl Summary {
+    pub(crate) fn new(
+        inputs: Vec<Input>,
+        outputs: Vec<Output>,
+        fee: Option<AmountCheck>,
+    ) -> Summary {
+        Summary {
+            inputs,
+            outputs,
+            fee,
+        }
+    }
+}
+
 impl Input {
     pub(crate) fn new(amount: AmountCheck) -> Input {
         Input { amount }

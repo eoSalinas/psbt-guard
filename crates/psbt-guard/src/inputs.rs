@@ -23,8 +23,14 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Psbt, Violation> {
 /// amount whose proof is recorded.
 #[derive(Debug)]
 pub(crate) struct VerifiedInputs {
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by the fee stage, #14"))]
     inputs: Vec<Input>,
+}
+
+impl VerifiedInputs {
+    /// The inputs, in the PSBT's order.
+    pub(crate) fn into_inputs(self) -> Vec<Input> {
+        self.inputs
+    }
 }
 
 /// Checks every input and records what it finds.
