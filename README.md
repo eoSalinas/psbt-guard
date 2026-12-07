@@ -2,9 +2,11 @@
 
 Verify a PSBT against your wallet before signing it.
 
-A signer can't trust the computer that builds its transactions. `psbt-guard` works out what a PSBT really does and only signs what it has verified: a `no_std` Rust library, so every signer can share the same checks instead of reimplementing them.
+A signer can't trust the computer that builds its transactions. `psbt-guard` works out what a PSBT really does and only signs what it has verified: a `no_std` Rust library, so every signer can share the same checks instead of reimplementing them. Those checks are tested against the attack PSBTs of Krux and SeedSigner.
 
-> **Status:** early. `analyze()` verifies single-sig P2WPKH PSBTs on test networks: it proves which inputs are yours, refuses change that isn't yours and computes the fee. It is tested against the BIP174 vectors and the attack corpora of Krux and SeedSigner. It doesn't sign yet, and the API may change in any `0.0.x` release. 0.0.2 is the first release with these checks; 0.0.1 only reserved the name.
+> **Status:** early: single-sig P2WPKH on test networks, no signing yet. The API may change in any `0.0.x` release.
+
+Why it exists and how it works: [docs/design.md](docs/design.md).
 
 ## Try it
 
@@ -29,7 +31,7 @@ REFUSED: don't sign this PSBT.
 
 `simple-send.psbt` and `with-change.psbt` are accepted. The example takes any PSBT, binary or base64, and a `wpkh` descriptor with a key origin, on regtest.
 
-Why it exists and how it works: [docs/design.md](docs/design.md).
+## Get involved
 
 Building or auditing a signer? Tell us what you need in the [roadmap](https://github.com/eoSalinas/psbt-guard/issues/6).
 
