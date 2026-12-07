@@ -2,7 +2,14 @@
 
 Verify a PSBT against your wallet before signing it.
 
-A signer can't trust the computer that builds its transactions. `psbt-guard` works out what a PSBT really does and only signs what it has verified: a `no_std` Rust library, so every signer can share the same checks instead of reimplementing them. Those checks are tested against the attack PSBTs of Krux and SeedSigner.
+A `no_std` Rust library with no I/O, so every signer can share the same checks instead of reimplementing them. They are tested against the attack PSBTs of Krux and SeedSigner.
+
+A signer signs transactions built by a computer it can't trust. That computer can mark an attacker's output as your change, or lie about input amounts to hide the fee. `psbt-guard` takes the PSBT and your wallet, works out what the transaction really does, and only signs what it has verified.
+
+```text
+Wallet::new(descriptor, network) ─▶ Wallet
+analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
+```
 
 Why it exists and how it works: [docs/design.md](docs/design.md).
 
