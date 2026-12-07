@@ -1,0 +1,11 @@
+[package]
+name = "xtask"
+description = "Development tasks for psbt-guard. Not published."
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bitcoin = { version = "0.32", features = ["base64"] }
