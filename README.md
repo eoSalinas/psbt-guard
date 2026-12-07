@@ -4,7 +4,30 @@ Verify a PSBT against your wallet before signing it.
 
 A signer can't trust the computer that builds its transactions. `psbt-guard` works out what a PSBT really does and only signs what it has verified: a `no_std` Rust library, so every signer can share the same checks instead of reimplementing them.
 
-> **Status:** early. On `main`, `analyze()` verifies single-sig P2WPKH PSBTs on test networks: it proves which inputs are yours, refuses change that isn't yours and computes the fee. It doesn't sign yet, and the API may change in any `0.0.x` release. Version 0.0.1 on crates.io only reserves the name; 0.0.2 will be the first release with these checks.
+> **Status:** early. `analyze()` verifies single-sig P2WPKH PSBTs on test networks: it proves which inputs are yours, refuses change that isn't yours and computes the fee. It is tested against the BIP174 vectors and the attack corpora of Krux and SeedSigner. It doesn't sign yet, and the API may change in any `0.0.x` release. 0.0.2 is the first release with these checks; 0.0.1 only reserved the name.
+
+## Try it
+
+The `summary` example prints what a PSBT does, checked against a wallet. The repository has three PSBTs made with Bitcoin Core on regtest:
+
+```sh
+git clone https://github.com/eoSalinas/psbt-guard && cd psbt-guard
+f=crates/psbt-guard/tests/fixtures/regtest
+cargo run --example summary -- $f/fake-change.psbt "$(cat $f/wallet.descriptor)"
+```
+
+```
+Outputs
+  #0         0.80000000 BTC  spend             bcrt1qnj5y2ntu7k0wt6yxv6fw50hl9s9z2md0qjd0yk
+  #1         0.29999584 BTC  spend             bcrt1qxakn0uurjrn3zv5zd03asgelgm9delvldpd006
+...
+Findings
+  refuse  Output #1 claims to be your change, but it doesn't pay your wallet.
+
+REFUSED: don't sign this PSBT.
+```
+
+`simple-send.psbt` and `with-change.psbt` are accepted. The example takes any PSBT, binary or base64, and a `wpkh` descriptor with a key origin, on regtest.
 
 Why it exists and how it works: [docs/design.md](docs/design.md).
 
