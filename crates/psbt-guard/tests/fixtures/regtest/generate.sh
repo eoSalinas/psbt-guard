@@ -15,8 +15,9 @@ trap 'cli stop >/dev/null 2>&1 || true; sleep 1; rm -rf "$datadir"' EXIT
 until [ -f "$datadir/regtest/.cookie" ]; do sleep 0.2; done
 cli -rpcwait getblockchaininfo >/dev/null
 
-# The BIP84 test vector mnemonic (abandon x11 about) on test networks.
-tprv=tprv8ZgxMBicQKsPe5YMU9gHen4Ez3ApihUfykaqUorj9t6FDqy3nP6eoXiAo2ssvpAjoLroQxHqr3R5nE3a5dU3DHTjTgJDd7zrbniJr6nrCzd
+# The root key of the BIP84 test vector mnemonic (abandon x11 about) on test
+# networks.
+tprv=$(cat "$out/wallet.tprv")
 
 # A miner wallet funds ours and provides the external addresses.
 cli createwallet miner >/dev/null

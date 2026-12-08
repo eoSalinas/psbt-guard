@@ -77,9 +77,6 @@ fn fake_change_is_blocked() {
     assert!(blocked.unacknowledged.is_empty());
 }
 
-/// The test wallet's root key (BIP84 test mnemonic), from `generate.sh`.
-const TPRV: &str = "tprv8ZgxMBicQKsPe5YMU9gHen4Ez3ApihUfykaqUorj9t6FDqy3nP6eoXiAo2ssvpAjoLroQxHqr3R5nE3a5dU3DHTjTgJDd7zrbniJr6nrCzd";
-
 #[test]
 fn the_clean_fixtures_get_a_valid_signature_per_input() {
     use psbt_guard::bitcoin::bip32::Xpriv;
@@ -87,7 +84,9 @@ fn the_clean_fixtures_get_a_valid_signature_per_input() {
     use psbt_guard::bitcoin::secp256k1::{Message, Secp256k1};
     use psbt_guard::bitcoin::sighash::{EcdsaSighashType, SighashCache};
 
-    let master: Xpriv = TPRV.parse().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/regtest");
+    let tprv = std::fs::read_to_string(format!("{dir}/wallet.tprv")).unwrap();
+    let master: Xpriv = tprv.trim().parse().unwrap();
     let secp = Secp256k1::verification_only();
     for name in ["simple-send", "with-change"] {
         let approved = analyze_fixture(name).approve(&[]).unwrap();

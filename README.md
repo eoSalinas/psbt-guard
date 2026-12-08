@@ -9,11 +9,13 @@ A signer signs transactions built by a computer it can't trust. That computer ca
 ```text
 Wallet::new(descriptor, network) ─▶ Wallet
 analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
+analysis.approve(&acks)          ─▶ ApprovedPsbt, or Blocked with the findings
+sign(ApprovedPsbt, &root key)    ─▶ the PSBT with your signatures
 ```
 
 Why it exists and how it works: [docs/design.md](docs/design.md).
 
-> **Status:** early: single-sig P2WPKH on test networks, no signing yet. The API may change in any `0.0.x` release.
+> **Status:** early: single-sig P2WPKH on test networks. Signing is on `main` and comes to crates.io in 0.0.3. The API may change in any `0.0.x` release.
 
 ## Try it
 
@@ -37,6 +39,14 @@ REFUSED: don't sign this PSBT.
 ```
 
 `simple-send.psbt` and `with-change.psbt` are accepted. The example takes any PSBT, binary or base64, and a `wpkh` descriptor with a key origin, on regtest.
+
+Add the wallet's root key and the example also signs what it approved, printing the signed PSBT in base64. The fixtures' wallet is the BIP84 test mnemonic, so its root key is a private key the whole world knows: never send real funds to it, and never put a real root key in a file or on the command line.
+
+```sh
+cargo run --example summary -- $f/with-change.psbt "$(cat $f/wallet.descriptor)" "$(cat $f/wallet.tprv)"
+```
+
+The fake change is still refused, and nothing is signed.
 
 ## Get involved
 
