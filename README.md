@@ -40,7 +40,7 @@ REFUSED: don't sign this PSBT.
 
 `simple-send.psbt` and `with-change.psbt` are accepted. The example takes any PSBT, binary or base64, and a `wpkh` descriptor with a key origin, on regtest.
 
-Add the wallet's root key and the example also signs what it approved, printing the signed PSBT in base64. The fixtures' wallet is the BIP84 test mnemonic, a public key: never send real funds to it.
+Add the wallet's root key and the example also signs what it approved, printing the signed PSBT in base64. The fixtures' wallet is the BIP84 test mnemonic, so its root key is a private key the whole world knows: never send real funds to it, and never put a real root key in a file or on the command line.
 
 ```sh
 cargo run --example summary -- $f/with-change.psbt "$(cat $f/wallet.descriptor)" "$(cat $f/wallet.tprv)"

@@ -10,7 +10,7 @@ reading of BIP174. `tests/regtest.rs` runs each one through `analyze()`.
 | `with-change.psbt` | Two inputs, an external payment at output 0 and change at output 1 | One `Spend`, one `Change`, verified fee |
 | `fake-change.psbt` | `with-change`, with output 1 paying an attacker while keeping our change derivation path | `Violation::FakeChange { output: 1 }`, both outputs `Spend` |
 | `wallet.descriptor` | The wallet's public descriptor, in the multipath form `Wallet::new` accepts | |
-| `wallet.tprv` | The wallet's root private key, for `sign()`. A public test key: never send real funds to it | |
+| `wallet.tprv` | The wallet's root private key, for `sign()`. A private key everyone knows (the BIP84 test mnemonic): never send real funds to it | |
 
 The wallet is the BIP84 test vector mnemonic (`abandon` ×11 `about`) at
 `m/84'/1'/0'`, fingerprint `73c5da0a`. Core's `listdescriptors` prints the
