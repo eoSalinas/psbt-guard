@@ -1,7 +1,8 @@
-//! Prints what a PSBT really does, as a signer would show it before signing.
+//! Prints what a PSBT really does, as a signer would show it before signing,
+//! and signs it if nothing blocks it.
 //!
 //! ```text
-//! cargo run --example summary -- <psbt-file> <descriptor>
+//! cargo run --example summary -- <psbt-file> <descriptor> [<root-key>]
 //! ```
 //!
 //! The PSBT file may be binary or base64. The descriptor is the wallet's
@@ -14,6 +15,17 @@
 //!     "$(cat crates/psbt-guard/tests/fixtures/regtest/wallet.descriptor)"
 //! ```
 //!
+//! With the wallet's root private key (`tprv...`) as a third argument, an
+//! approved PSBT is signed and printed in base64. The fixtures' wallet uses a
+//! public test key, `wallet.tprv`:
+//!
+//! ```text
+//! cargo run --example summary -- \
+//!     crates/psbt-guard/tests/fixtures/regtest/with-change.psbt \
+//!     "$(cat crates/psbt-guard/tests/fixtures/regtest/wallet.descriptor)" \
+//!     "$(cat crates/psbt-guard/tests/fixtures/regtest/wallet.tprv)"
+//! ```
+//!
 //! The crate returns findings as data; translating them into words is the
 //! signer's job, done here in English.
 
@@ -22,17 +34,32 @@ use std::{env, fs};
 
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
+use psbt_guard::bitcoin::bip32::Xpriv;
 use psbt_guard::bitcoin::{Address, Amount, Network, Script};
-use psbt_guard::{AmountCheck, Concern, OutputKind, Severity, Violation, Wallet, analyze};
+use psbt_guard::{AmountCheck, Concern, OutputKind, Severity, Violation, Wallet, analyze, sign};
 
 /// The network the example runs on: the crate supports test networks only.
 const NETWORK: Network = Network::Regtest;
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let [psbt_file, descriptor] = &args[..] else {
-        eprintln!("usage: cargo run --example summary -- <psbt-file> <descriptor>");
-        return ExitCode::FAILURE;
+    let (psbt_file, descriptor, root_key) = match &args[..] {
+        [psbt, descriptor] => (psbt, descriptor, None),
+        [psbt, descriptor, key] => (psbt, descriptor, Some(key)),
+        _ => {
+            eprintln!(
+                "usage: cargo run --example summary -- <psbt-file> <descriptor> [<root-key>]"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let master = match root_key.map(|key| key.trim().parse::<Xpriv>()) {
+        None => None,
+        Some(Ok(master)) => Some(master),
+        Some(Err(error)) => {
+            eprintln!("root key: {error}");
+            return ExitCode::FAILURE;
+        }
     };
     let wallet = match Wallet::new(descriptor, NETWORK) {
         Ok(wallet) => wallet,
@@ -108,7 +135,28 @@ fn main() -> ExitCode {
             "Verified: safe to approve if the outputs are what you meant to send."
         }
     );
-    ExitCode::SUCCESS
+
+    let Some(master) = master else {
+        return ExitCode::SUCCESS;
+    };
+    // A real signer asks the user to confirm each warning and passes them as
+    // acks; this example confirms none, so a warning blocks signing too.
+    let Ok(approved) = analysis.approve(&[]) else {
+        println!("Not signed.");
+        return ExitCode::SUCCESS;
+    };
+    match sign(approved, &master) {
+        Ok(signed) => {
+            println!();
+            println!("Signed PSBT");
+            println!("{}", STANDARD.encode(signed.serialize()));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("not signed: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// A PSBT file holds raw bytes, which start with the BIP174 magic, or base64.
