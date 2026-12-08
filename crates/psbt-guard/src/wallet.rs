@@ -156,6 +156,17 @@ pub(crate) enum Claim {
     False,
 }
 
+/// One of the wallet's keys, at the derivation a genuine claim proved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OurKey {
+    /// The public key the wallet derives there.
+    pub(crate) key: secp256k1::PublicKey,
+    /// The branch under the wallet's origin.
+    pub(crate) branch: Branch,
+    /// The address index on that branch.
+    pub(crate) index: u32,
+}
+
 /// Which branch of the wallet a derived key is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Branch {

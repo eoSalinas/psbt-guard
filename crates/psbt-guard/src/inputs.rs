@@ -11,7 +11,7 @@ use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
 
 use crate::analysis::{AmountCheck, Input};
 use crate::finding::{Concern, Findings, Severity, Violation};
-use crate::wallet::{Claim, Wallet};
+use crate::wallet::{Claim, OurKey, Wallet};
 
 /// Parses the PSBT bytes. Anything `rust-bitcoin` refuses, including
 /// BIP174 rule breaks it checks while parsing, is [`Violation::Malformed`].
@@ -24,12 +24,15 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Psbt, Violation> {
 #[derive(Debug)]
 pub(crate) struct VerifiedInputs {
     inputs: Vec<Input>,
+    /// For each input, in the same order, the wallet key a genuine claim
+    /// proved it spends; `None` when nothing proved it ours.
+    keys: Vec<Option<OurKey>>,
 }
 
 impl VerifiedInputs {
-    /// The inputs, in the PSBT's order.
-    pub(crate) fn into_inputs(self) -> Vec<Input> {
-        self.inputs
+    /// The inputs and their proven keys, in the PSBT's order.
+    pub(crate) fn into_parts(self) -> (Vec<Input>, Vec<Option<OurKey>>) {
+        (self.inputs, self.keys)
     }
 }
 
@@ -50,6 +53,7 @@ pub(crate) fn verify_inputs<C: Verification>(
     }
 
     let mut spent = Vec::new();
+    let mut keys = Vec::new();
     let mut complete = true;
     let mut all_ours = true;
 
@@ -63,16 +67,16 @@ pub(crate) fn verify_inputs<C: Verification>(
             complete = false;
             continue;
         };
-        if !is_ours(
+        let key = our_key(
             index,
             wallet,
             secp,
             input,
             &output.txout.script_pubkey,
             findings,
-        ) {
-            all_ours = false;
-        }
+        );
+        all_ours &= key.is_some();
+        keys.push(key);
         spent.push(output);
     }
 
@@ -101,7 +105,7 @@ pub(crate) fn verify_inputs<C: Verification>(
     if any_unverified {
         findings.concern(Concern::UnverifiedInputAmounts, Severity::Refuse);
     }
-    complete.then_some(VerifiedInputs { inputs })
+    complete.then_some(VerifiedInputs { inputs, keys })
 }
 
 /// The output an input spends, and whether the previous transaction proves it.
@@ -157,23 +161,34 @@ fn spent_output(
     }
 }
 
-/// Whether a key source the input gives proves, in this wallet, that the
-/// input is ours. A source about this wallet that its keys refute is
-/// [`Violation::FalseInputClaim`].
-fn is_ours<C: Verification>(
+/// The wallet key a key source the input gives proves it spends, if any.
+/// Every source is checked: one about this wallet that its keys refute is
+/// [`Violation::FalseInputClaim`], even next to a genuine one.
+fn our_key<C: Verification>(
     index: usize,
     wallet: &Wallet,
     secp: &Secp256k1<C>,
     input: &psbt::Input,
     script: &ScriptBuf,
     findings: &mut Findings,
-) -> bool {
-    let mut ours = false;
+) -> Option<OurKey> {
+    let mut ours = None;
     for (key, source) in &input.bip32_derivation {
         match wallet.check(secp, key, source, script) {
             Claim::Unrelated => {}
             Claim::False => findings.violation(Violation::FalseInputClaim { input: index }),
-            Claim::Genuine { .. } => ours = true,
+            // A P2WPKH script pays one key, so every genuine source names
+            // the same one: keep the first.
+            Claim::Genuine {
+                branch,
+                index: address,
+            } => {
+                ours.get_or_insert(OurKey {
+                    key: *key,
+                    branch,
+                    index: address,
+                });
+            }
         }
     }
     ours
@@ -189,6 +204,7 @@ mod tests {
     use crate::testing::{
         Key, claim, our_key, previous_tx, psbt_paying, psbt_spending, their_key, wallet,
     };
+    use crate::wallet::Branch;
 
     /// Serialises the PSBT, parses it back as a signer would receive it, and
     /// runs the stage.
@@ -544,6 +560,55 @@ mod tests {
         assert_eq!(
             findings.violations,
             [Violation::FalseInputClaim { input: 0 }]
+        );
+    }
+
+    /// Signing reads each input's key from what the wallet proved, so a
+    /// false claim next to a genuine one must not replace it, and an input
+    /// nothing proved ours has no key.
+    #[test]
+    fn records_the_key_each_input_proves() {
+        let (receive, change, theirs) = (our_key(0, 3), our_key(1, 7), their_key(0, 0));
+        let prevs = [
+            previous_tx(&receive.script, 50_000, 1),
+            previous_tx(&change.script, 20_000, 2),
+            previous_tx(&theirs.script, 30_000, 3),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1], &prevs[2]]);
+        for (index, (prev, key)) in prevs.iter().zip([&receive, &change, &theirs]).enumerate() {
+            psbt.inputs[index].non_witness_utxo = Some(prev.clone());
+            claim(&mut psbt, index, key);
+        }
+        let forged = Key {
+            source: our_key(0, 0).source,
+            ..their_key(0, 1)
+        };
+        claim(&mut psbt, 0, &forged);
+
+        let (verified, findings) = run(&psbt);
+        let (_, keys) = verified.unwrap().into_parts();
+        assert_eq!(
+            keys,
+            [
+                Some(OurKey {
+                    key: receive.public_key,
+                    branch: Branch::Receive,
+                    index: 3,
+                }),
+                Some(OurKey {
+                    key: change.public_key,
+                    branch: Branch::Change,
+                    index: 7,
+                }),
+                None,
+            ]
+        );
+        assert_eq!(
+            findings.violations,
+            [
+                Violation::FalseInputClaim { input: 0 },
+                Violation::MixedInputPolicies
+            ]
         );
     }
 

@@ -4,20 +4,27 @@
 //! that the outputs don't spend. It only reads amounts the earlier stages
 //! verified, and says whether all of them were proven.
 
+use alloc::vec::Vec;
+
 use bitcoin::Amount;
 
 use crate::analysis::{AmountCheck, Summary};
 use crate::finding::{Findings, Violation};
 use crate::outputs::VerifiedOutputs;
+use crate::wallet::OurKey;
 
-/// Computes the fee and builds the summary.
+/// Computes the fee and builds the summary, handing on each input's proven
+/// key for signing.
 ///
 /// Returns `None`, with [`Violation::Malformed`], when the inputs or the
 /// outputs add up to more than can exist: a hostile PSBT can be built to
 /// overflow, and no valid transaction moves more than 21 million bitcoin.
-pub(crate) fn summarize(verified: VerifiedOutputs, findings: &mut Findings) -> Option<Summary> {
+pub(crate) fn summarize(
+    verified: VerifiedOutputs,
+    findings: &mut Findings,
+) -> Option<(Summary, Vec<Option<OurKey>>)> {
     let (inputs, outputs) = verified.into_parts();
-    let inputs = inputs.into_inputs();
+    let (inputs, keys) = inputs.into_parts();
 
     let amount = |check: &AmountCheck| match *check {
         AmountCheck::Verified(amount) | AmountCheck::Unverified(amount) => amount,
@@ -40,7 +47,7 @@ pub(crate) fn summarize(verified: VerifiedOutputs, findings: &mut Findings) -> O
             None
         }
     };
-    Some(Summary::new(inputs, outputs, fee))
+    Some((Summary::new(inputs, outputs, fee), keys))
 }
 
 /// The sum of the amounts, or `None` if it overflows or exceeds the 21
