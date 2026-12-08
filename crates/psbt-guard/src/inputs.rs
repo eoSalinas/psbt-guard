@@ -24,16 +24,26 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Psbt, Violation> {
 #[derive(Debug)]
 pub(crate) struct VerifiedInputs {
     inputs: Vec<Input>,
-    /// For each input, in the same order, the wallet key a genuine claim
-    /// proved it spends; `None` when nothing proved it ours.
-    keys: Vec<Option<OurKey>>,
+    /// What was proven about each input, in the same order, for signing.
+    proven: Vec<ProvenInput>,
 }
 
 impl VerifiedInputs {
-    /// The inputs and their proven keys, in the PSBT's order.
-    pub(crate) fn into_parts(self) -> (Vec<Input>, Vec<Option<OurKey>>) {
-        (self.inputs, self.keys)
+    /// The inputs and what was proven about each, in the PSBT's order.
+    pub(crate) fn into_parts(self) -> (Vec<Input>, Vec<ProvenInput>) {
+        (self.inputs, self.proven)
     }
+}
+
+/// What the inputs stage proved about one input, kept for signing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProvenInput {
+    /// The wallet key a genuine claim proved the input spends; `None` when
+    /// nothing proved it ours.
+    pub(crate) key: Option<OurKey>,
+    /// The output it spends, as this stage established it: what a signature
+    /// for it commits to.
+    pub(crate) spent: TxOut,
 }
 
 /// Checks every input and records what it finds.
@@ -53,7 +63,7 @@ pub(crate) fn verify_inputs<C: Verification>(
     }
 
     let mut spent = Vec::new();
-    let mut keys = Vec::new();
+    let mut proven = Vec::new();
     let mut complete = true;
     let mut all_ours = true;
 
@@ -76,7 +86,10 @@ pub(crate) fn verify_inputs<C: Verification>(
             findings,
         );
         all_ours &= key.is_some();
-        keys.push(key);
+        proven.push(ProvenInput {
+            key,
+            spent: output.txout.clone(),
+        });
         spent.push(output);
     }
 
@@ -105,7 +118,7 @@ pub(crate) fn verify_inputs<C: Verification>(
     if any_unverified {
         findings.concern(Concern::UnverifiedInputAmounts, Severity::Refuse);
     }
-    complete.then_some(VerifiedInputs { inputs, keys })
+    complete.then_some(VerifiedInputs { inputs, proven })
 }
 
 /// The output an input spends, and whether the previous transaction proves it.
@@ -586,7 +599,11 @@ mod tests {
         claim(&mut psbt, 0, &forged);
 
         let (verified, findings) = run(&psbt);
-        let (_, keys) = verified.unwrap().into_parts();
+        let (_, proven) = verified.unwrap().into_parts();
+        let keys = proven
+            .into_iter()
+            .map(|input| input.key)
+            .collect::<Vec<_>>();
         assert_eq!(
             keys,
             [

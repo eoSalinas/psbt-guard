@@ -6,10 +6,10 @@
 
 use alloc::vec::Vec;
 
-use bitcoin::Psbt;
+use bitcoin::{Psbt, TxOut};
 
 use crate::finding::{Concern, Violation};
-use crate::wallet::OurKey;
+use crate::wallet::{OurKey, Wallet};
 
 /// A PSBT whose analysis found nothing blocking, and whose warnings the user
 /// acknowledged.
@@ -25,25 +25,38 @@ use crate::wallet::OurKey;
 /// use psbt_guard::bitcoin::Psbt;
 ///
 /// fn forge(psbt: Psbt) -> ApprovedPsbt {
-///     ApprovedPsbt { psbt, keys: Vec::new() }
+///     ApprovedPsbt { psbt, inputs: Vec::new() }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovedPsbt {
     psbt: Psbt,
-    /// For each input, in the PSBT's order, the wallet key it spends.
-    keys: Vec<OurKey>,
+    wallet: Wallet,
+    /// For each input, in the PSBT's order, what signing it needs.
+    inputs: Vec<SigningInput>,
+}
+
+/// What the analysis proved about an input of an approved PSBT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SigningInput {
+    /// The wallet key it spends.
+    pub(crate) key: OurKey,
+    /// The output it spends.
+    pub(crate) spent: TxOut,
 }
 
 impl ApprovedPsbt {
-    pub(crate) fn new(psbt: Psbt, keys: Vec<OurKey>) -> ApprovedPsbt {
-        ApprovedPsbt { psbt, keys }
+    pub(crate) fn new(psbt: Psbt, wallet: Wallet, inputs: Vec<SigningInput>) -> ApprovedPsbt {
+        ApprovedPsbt {
+            psbt,
+            wallet,
+            inputs,
+        }
     }
 
-    /// The PSBT and its inputs' keys, for signing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by sign() (#48)"))]
-    pub(crate) fn into_parts(self) -> (Psbt, Vec<OurKey>) {
-        (self.psbt, self.keys)
+    /// The PSBT, the wallet and what each input needs, for signing.
+    pub(crate) fn into_parts(self) -> (Psbt, Wallet, Vec<SigningInput>) {
+        (self.psbt, self.wallet, self.inputs)
     }
 }
 

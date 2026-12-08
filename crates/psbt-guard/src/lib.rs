@@ -13,6 +13,7 @@
 //! Wallet::new(descriptor, network) ─▶ Wallet
 //! analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
 //! analysis.approve(&acks)          ─▶ ApprovedPsbt, or Blocked with the findings
+//! sign(ApprovedPsbt, &master)      ─▶ the PSBT with our signatures
 //! ```
 //!
 //! Status: early. [`analyze`] verifies single-sig P2WPKH PSBTs on test
@@ -35,6 +36,7 @@ mod fee;
 mod finding;
 mod inputs;
 mod outputs;
+mod sign;
 mod wallet;
 
 #[cfg(test)]
@@ -43,6 +45,7 @@ mod testing;
 pub use analysis::{AmountCheck, Analysis, Input, Output, OutputKind, Summary};
 pub use approval::{ApprovedPsbt, Blocked};
 pub use finding::{Concern, Severity, Violation};
+pub use sign::{SignError, sign};
 pub use wallet::{Wallet, WalletError};
 
 use analysis::Verified;
@@ -106,6 +109,6 @@ pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
     };
     let outputs = outputs::verify_outputs(inputs, &psbt, wallet, &secp, &mut findings);
     let verified = fee::summarize(outputs, &mut findings)
-        .map(|(summary, keys)| Verified::new(summary, psbt, keys));
+        .map(|(summary, proven)| Verified::new(summary, psbt, wallet.clone(), proven));
     Analysis::new(verified, findings)
 }
