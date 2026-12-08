@@ -42,6 +42,7 @@ pub use analysis::{AmountCheck, Analysis, Input, Output, OutputKind, Summary};
 pub use finding::{Concern, Severity, Violation};
 pub use wallet::{Wallet, WalletError};
 
+use analysis::Verified;
 use bitcoin::secp256k1::Secp256k1;
 use finding::Findings;
 
@@ -93,12 +94,15 @@ pub fn analyze(psbt: &[u8], wallet: &Wallet) -> Analysis {
             return Analysis::new(None, findings);
         }
     };
+    // From here on, `psbt` is what `analyze` checked and the only PSBT an
+    // approved `Analysis` will sign.
 
     let secp = Secp256k1::verification_only();
     let Some(inputs) = inputs::verify_inputs(&psbt, wallet, &secp, &mut findings) else {
         return Analysis::new(None, findings);
     };
     let outputs = outputs::verify_outputs(inputs, &psbt, wallet, &secp, &mut findings);
-    let summary = fee::summarize(outputs, &mut findings);
-    Analysis::new(summary, findings)
+    let verified = fee::summarize(outputs, &mut findings)
+        .map(|(summary, keys)| Verified::new(summary, psbt, keys));
+    Analysis::new(verified, findings)
 }

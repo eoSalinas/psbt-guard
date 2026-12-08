@@ -2,20 +2,46 @@
 
 use alloc::vec::Vec;
 
-use bitcoin::{Amount, ScriptBuf};
+use bitcoin::{Amount, Psbt, ScriptBuf};
 
 use crate::finding::{Concern, Findings, Severity, Violation};
+use crate::wallet::OurKey;
 
 /// Everything [`analyze`](crate::analyze) found out about a PSBT.
 ///
 /// Only the crate builds an `Analysis`, so its fields can't be forged: the
 /// signing step will accept an `Analysis` as proof that the PSBT was
-/// checked.
+/// checked. It holds the PSBT it analysed, so what gets signed is exactly
+/// what was checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysis {
-    summary: Option<Summary>,
+    verified: Option<Verified>,
     violations: Vec<Violation>,
     concerns: Vec<(Concern, Severity)>,
+}
+
+/// What a complete analysis proved: the summary, the PSBT it describes, and
+/// the wallet key each input spends.
+///
+/// Signing reads the keys from here, never from the PSBT's own key sources,
+/// which only count once the wallet has proven them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Verified {
+    summary: Summary,
+    psbt: Psbt,
+    /// For each input, in the PSBT's order, the key a genuine claim proved;
+    /// `None` when nothing proved the input ours.
+    keys: Vec<Option<OurKey>>,
+}
+
+impl Verified {
+    pub(crate) fn new(summary: Summary, psbt: Psbt, keys: Vec<Option<OurKey>>) -> Verified {
+        Verified {
+            summary,
+            psbt,
+            keys,
+        }
+    }
 }
 
 impl Analysis {
@@ -27,7 +53,7 @@ impl Analysis {
     /// input ([`Violation::InconsistentInput`]). The crate only shows a
     /// complete picture.
     pub fn summary(&self) -> Option<&Summary> {
-        self.summary.as_ref()
+        self.verified.as_ref().map(|verified| &verified.summary)
     }
 
     /// Problems that always refuse the PSBT.
@@ -41,9 +67,9 @@ impl Analysis {
     }
 
     /// Builds the result from what the stages found.
-    pub(crate) fn new(summary: Option<Summary>, findings: Findings) -> Analysis {
+    pub(crate) fn new(verified: Option<Verified>, findings: Findings) -> Analysis {
         Analysis {
-            summary,
+            verified,
             violations: findings.violations,
             concerns: findings.concerns,
         }
@@ -172,4 +198,29 @@ pub enum AmountCheck {
     /// Stated by the PSBT (`witness_utxo` only); nothing proves it. See
     /// [`Concern::UnverifiedInputAmounts`].
     Unverified(Amount),
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::{claim, our_key, previous_tx, psbt_spending, wallet};
+
+    #[test]
+    fn keeps_the_psbt_it_analysed() {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &key);
+
+        let analysis = crate::analyze(&psbt.serialize(), &wallet());
+        let verified = analysis.verified.expect("a complete analysis");
+        assert_eq!(verified.psbt, psbt);
+        assert_eq!(verified.keys.len(), 1);
+    }
+
+    #[test]
+    fn keeps_nothing_without_a_summary() {
+        let analysis = crate::analyze(b"not a psbt", &wallet());
+        assert!(analysis.verified.is_none());
+    }
 }
