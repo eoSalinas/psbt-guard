@@ -59,6 +59,14 @@ cli -rpcwallet=ours -named walletcreatefundedpsbt \
 attacker=$(cli -rpcwallet=miner getaddressinfo "$(cli -rpcwallet=miner getnewaddress)" | jq -r .scriptPubKey)
 (cd "$out" && cargo xtask fake-change "$out/with-change.psbt" "$out/fake-change.psbt" "$attacker")
 
+# Core's own signatures for the PSBTs it accepts, to compare with sign()'s.
+# finalize=false keeps them in partial_sigs, where sign() puts its own.
+for f in simple-send with-change; do
+    cli -rpcwallet=ours -named walletprocesspsbt \
+        psbt="$(cat "$out/$f.psbt")" sign=true sighashtype=ALL finalize=false \
+        | jq -r .psbt >"$out/$f.core-signed.psbt"
+done
+
 # The public descriptor, joined into the multipath form Wallet::new accepts.
 cli -rpcwallet=ours listdescriptors \
     | jq -r '.descriptors[] | select(.internal == false) | .desc' \

@@ -29,8 +29,8 @@ cargo run --example summary -- $f/fake-change.psbt "$(cat $f/wallet.descriptor)"
 
 ```
 Outputs
-  #0         0.80000000 BTC  spend             bcrt1qnj5y2ntu7k0wt6yxv6fw50hl9s9z2md0qjd0yk
-  #1         0.29999584 BTC  spend             bcrt1qxakn0uurjrn3zv5zd03asgelgm9delvldpd006
+  #0         0.80000000 BTC  spend             bcrt1qqfkzfzc2cmlsurunf0tsva9kc3z82taxdhwy9s
+  #1         0.29999584 BTC  spend             bcrt1qwajt0kn3w6ugkyrfp42k9p5cxwu8uc7t8c3tmx
 ...
 Findings
   refuse  Output #1 claims to be your change, but it doesn't pay your wallet.
