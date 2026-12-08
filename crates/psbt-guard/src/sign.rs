@@ -44,6 +44,16 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv) -> Result<Psbt, SignError> {
         .account_key(&secp, master)
         .ok_or(SignError::NotWalletKey)?;
 
+    // A finalized input already has its witness: a finalizer skips it, so a
+    // signature added now would be dropped while sign() reported success.
+    if let Some(input) = psbt
+        .inputs
+        .iter()
+        .position(|input| input.final_script_witness.is_some() || input.final_script_sig.is_some())
+    {
+        return Err(SignError::FinalizedInput { input });
+    }
+
     // BIP174: a signer must not sign with a sighash type other than the one
     // an input asks for. Only `SIGHASH_ALL` is signed.
     if let Some(input) = psbt.inputs.iter().position(|input| {
@@ -110,6 +120,13 @@ pub enum SignError {
     /// The key isn't the master key of the wallet the PSBT was analysed
     /// against: another seed, or another network.
     NotWalletKey,
+    /// The input is already finalized: a signature added to it would never be
+    /// used. Analysing a finalized PSBT is fine, for example as a last check
+    /// before broadcasting; signing it again is not.
+    FinalizedInput {
+        /// The input's index.
+        input: usize,
+    },
     /// The input asks for a sighash type other than `SIGHASH_ALL`, the only
     /// one this crate signs with.
     UnsupportedSighash {
@@ -128,6 +145,7 @@ impl fmt::Display for SignError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SignError::NotWalletKey => f.write_str("key isn't the wallet's master key"),
+            SignError::FinalizedInput { input } => write!(f, "input {input} is already finalized"),
             SignError::UnsupportedSighash { input } => {
                 write!(f, "input {input} asks for a sighash type other than ALL")
             }
@@ -228,6 +246,24 @@ mod tests {
                 sign(approved, &our_master()),
                 Err(SignError::UnsupportedSighash { input: 1 }),
                 "{asked}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_finalized_input_signs_nothing() {
+        use bitcoin::{ScriptBuf, Witness};
+
+        let finalize: [fn(&mut bitcoin::psbt::Input); 2] = [
+            |input| input.final_script_witness = Some(Witness::from_slice(&[[0u8; 72]])),
+            |input| input.final_script_sig = Some(ScriptBuf::new()),
+        ];
+        for finalize in finalize {
+            let (mut psbt, wallet, inputs) = approved().into_parts();
+            finalize(&mut psbt.inputs[1]);
+            assert_eq!(
+                sign(ApprovedPsbt::new(psbt, wallet, inputs), &our_master()),
+                Err(SignError::FinalizedInput { input: 1 })
             );
         }
     }
