@@ -49,8 +49,7 @@ impl ApprovedPsbt {
 
 /// Why [`Analysis::approve`](crate::Analysis::approve) refused.
 ///
-/// Data, not text: the signer's UI explains each finding. At least one list
-/// is non-empty.
+/// Data, not text: the signer's UI explains each finding.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Blocked {

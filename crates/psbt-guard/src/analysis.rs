@@ -78,38 +78,40 @@ impl Analysis {
     /// The [`ApprovedPsbt`] holds the PSBT this analysis checked, so what
     /// gets signed is exactly what was analysed.
     ///
+    /// The analysis is kept: after [`Blocked::unacknowledged`] warnings, the
+    /// signer shows them and calls `approve` again with the user's acks.
+    ///
     /// # Errors
     ///
     /// [`Blocked`], listing every finding that stands in the way.
-    pub fn approve(self, acks: &[Concern]) -> Result<ApprovedPsbt, Blocked> {
+    pub fn approve(&self, acks: &[Concern]) -> Result<ApprovedPsbt, Blocked> {
         let mut blocked = Blocked {
-            violations: self.violations,
+            violations: self.violations.clone(),
             ..Blocked::default()
         };
-        for (concern, severity) in self.concerns {
+        for (concern, severity) in &self.concerns {
             match severity {
-                Severity::Refuse => blocked.refused.push(concern),
-                Severity::Warn if !acks.contains(&concern) => blocked.unacknowledged.push(concern),
+                Severity::Refuse => blocked.refused.push(concern.clone()),
+                Severity::Warn if !acks.contains(concern) => {
+                    blocked.unacknowledged.push(concern.clone());
+                }
                 Severity::Warn | Severity::Info => {}
             }
         }
+        if !blocked.is_empty() {
+            return Err(blocked);
+        }
 
         // With no violation, the analysis is complete and every input was
-        // proven ours: a missing summary or key always comes with one.
-        let approvable = self.verified.and_then(|verified| {
-            let keys = verified.keys.into_iter().collect::<Option<Vec<_>>>()?;
-            Some(ApprovedPsbt::new(verified.psbt, keys))
-        });
-        match approvable {
-            Some(approved) if blocked.is_empty() => Ok(approved),
-            approvable => {
-                debug_assert!(
-                    approvable.is_some() || !blocked.violations.is_empty(),
-                    "an incomplete analysis must report a violation"
-                );
-                Err(blocked)
-            }
-        }
+        // proven ours: a missing summary or key always comes with one. If
+        // that ever broke, refusing is the safe answer.
+        self.verified
+            .as_ref()
+            .and_then(|verified| {
+                let keys = verified.keys.iter().copied().collect::<Option<Vec<_>>>()?;
+                Some(ApprovedPsbt::new(verified.psbt.clone(), keys))
+            })
+            .ok_or(blocked)
     }
 
     /// Builds the result from what the stages found.
@@ -289,7 +291,7 @@ mod tests {
         let concern = Concern::UnverifiedInputAmounts;
         let analysis = with_concerns(&[(concern.clone(), Severity::Warn)]);
 
-        let blocked = analysis.clone().approve(&[]).unwrap_err();
+        let blocked = analysis.approve(&[]).unwrap_err();
         assert_eq!(blocked.unacknowledged, core::slice::from_ref(&concern));
         assert!(blocked.violations.is_empty() && blocked.refused.is_empty());
 
