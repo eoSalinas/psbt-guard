@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use bitcoin::{Amount, Psbt, ScriptBuf};
 
+use crate::approval::{ApprovedPsbt, Blocked};
 use crate::finding::{Concern, Findings, Severity, Violation};
 use crate::wallet::OurKey;
 
@@ -64,6 +65,53 @@ impl Analysis {
     /// Problems whose handling depends on context, each with its severity.
     pub fn concerns(&self) -> &[(Concern, Severity)] {
         &self.concerns
+    }
+
+    /// Approves the PSBT for signing, if nothing blocks it.
+    ///
+    /// Approval needs no [`Violation`], no concern at [`Severity::Refuse`],
+    /// and every concern at [`Severity::Warn`] in `acks`: the signer passes
+    /// the warnings the user confirmed after seeing them. Concerns at
+    /// [`Severity::Info`] need nothing, and extra entries in `acks` are
+    /// ignored.
+    ///
+    /// The [`ApprovedPsbt`] holds the PSBT this analysis checked, so what
+    /// gets signed is exactly what was analysed.
+    ///
+    /// The analysis is kept: after [`Blocked::unacknowledged`] warnings, the
+    /// signer shows them and calls `approve` again with the user's acks.
+    ///
+    /// # Errors
+    ///
+    /// [`Blocked`], listing every finding that stands in the way.
+    pub fn approve(&self, acks: &[Concern]) -> Result<ApprovedPsbt, Blocked> {
+        let mut blocked = Blocked {
+            violations: self.violations.clone(),
+            ..Blocked::default()
+        };
+        for (concern, severity) in &self.concerns {
+            match severity {
+                Severity::Refuse => blocked.refused.push(concern.clone()),
+                Severity::Warn if !acks.contains(concern) => {
+                    blocked.unacknowledged.push(concern.clone());
+                }
+                Severity::Warn | Severity::Info => {}
+            }
+        }
+        if !blocked.is_empty() {
+            return Err(blocked);
+        }
+
+        // With no violation, the analysis is complete and every input was
+        // proven ours: a missing summary or key always comes with one. If
+        // that ever broke, refusing is the safe answer.
+        self.verified
+            .as_ref()
+            .and_then(|verified| {
+                let keys = verified.keys.iter().copied().collect::<Option<Vec<_>>>()?;
+                Some(ApprovedPsbt::new(verified.psbt.clone(), keys))
+            })
+            .ok_or(blocked)
     }
 
     /// Builds the result from what the stages found.
@@ -202,7 +250,95 @@ pub enum AmountCheck {
 
 #[cfg(test)]
 mod tests {
-    use crate::testing::{claim, our_key, previous_tx, psbt_spending, wallet};
+    use bitcoin::Psbt;
+
+    use super::*;
+    use crate::testing::{claim, our_key, previous_tx, psbt_spending, their_key, wallet};
+
+    /// A PSBT spending one of our coins, with nothing to find.
+    fn clean_psbt() -> Psbt {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &key);
+        psbt
+    }
+
+    /// The analysis of a clean PSBT, with `concerns` raised on top. No
+    /// concern is at `Warn` or `Info` until `Policy` (0.0.5), so the tests
+    /// raise them by hand.
+    fn with_concerns(concerns: &[(Concern, Severity)]) -> Analysis {
+        let mut analysis = crate::analyze(&clean_psbt().serialize(), &wallet());
+        assert!(analysis.violations.is_empty() && analysis.concerns.is_empty());
+        analysis.concerns = concerns.to_vec();
+        analysis
+    }
+
+    #[test]
+    fn a_clean_analysis_approves_the_psbt_it_analysed() {
+        let psbt = clean_psbt();
+        let approved = crate::analyze(&psbt.serialize(), &wallet())
+            .approve(&[])
+            .unwrap();
+        let (signed, keys) = approved.into_parts();
+        assert_eq!(signed, psbt);
+        assert_eq!(keys.len(), 1);
+    }
+
+    #[test]
+    fn a_warning_needs_its_ack() {
+        let concern = Concern::UnverifiedInputAmounts;
+        let analysis = with_concerns(&[(concern.clone(), Severity::Warn)]);
+
+        let blocked = analysis.approve(&[]).unwrap_err();
+        assert_eq!(blocked.unacknowledged, core::slice::from_ref(&concern));
+        assert!(blocked.violations.is_empty() && blocked.refused.is_empty());
+
+        assert!(analysis.approve(&[concern]).is_ok());
+    }
+
+    #[test]
+    fn a_refusal_cant_be_acknowledged() {
+        let concern = Concern::UnverifiedInputAmounts;
+        let blocked = with_concerns(&[(concern.clone(), Severity::Refuse)])
+            .approve(core::slice::from_ref(&concern))
+            .unwrap_err();
+        assert_eq!(blocked.refused, [concern]);
+    }
+
+    #[test]
+    fn information_needs_nothing() {
+        let analysis = with_concerns(&[(Concern::UnverifiedInputAmounts, Severity::Info)]);
+        assert!(analysis.approve(&[]).is_ok());
+    }
+
+    #[test]
+    fn a_foreign_input_blocks_approval() {
+        let (ours, theirs) = (our_key(0, 0), their_key(0, 0));
+        let prevs = [
+            previous_tx(&ours.script, 50_000, 1),
+            previous_tx(&theirs.script, 20_000, 2),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1]]);
+        for (index, (prev, key)) in prevs.iter().zip([&ours, &theirs]).enumerate() {
+            psbt.inputs[index].non_witness_utxo = Some(prev.clone());
+            claim(&mut psbt, index, key);
+        }
+
+        let blocked = crate::analyze(&psbt.serialize(), &wallet())
+            .approve(&[])
+            .unwrap_err();
+        assert_eq!(blocked.violations, [Violation::MixedInputPolicies]);
+    }
+
+    #[test]
+    fn what_doesnt_parse_is_blocked() {
+        let blocked = crate::analyze(b"not a psbt", &wallet())
+            .approve(&[])
+            .unwrap_err();
+        assert_eq!(blocked.violations, [Violation::Malformed]);
+    }
 
     #[test]
     fn keeps_the_psbt_it_analysed() {

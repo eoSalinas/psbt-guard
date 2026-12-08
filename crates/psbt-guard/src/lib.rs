@@ -12,6 +12,7 @@
 //! ```text
 //! Wallet::new(descriptor, network) ─▶ Wallet
 //! analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
+//! analysis.approve(&acks)          ─▶ ApprovedPsbt, or Blocked with the findings
 //! ```
 //!
 //! Status: early. [`analyze`] verifies single-sig P2WPKH PSBTs on test
@@ -29,6 +30,7 @@ extern crate alloc;
 pub use bitcoin;
 
 mod analysis;
+mod approval;
 mod fee;
 mod finding;
 mod inputs;
@@ -39,6 +41,7 @@ mod wallet;
 mod testing;
 
 pub use analysis::{AmountCheck, Analysis, Input, Output, OutputKind, Summary};
+pub use approval::{ApprovedPsbt, Blocked};
 pub use finding::{Concern, Severity, Violation};
 pub use wallet::{Wallet, WalletError};
 
