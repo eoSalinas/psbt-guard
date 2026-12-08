@@ -44,6 +44,16 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv) -> Result<Psbt, SignError> {
         .account_key(&secp, master)
         .ok_or(SignError::NotWalletKey)?;
 
+    // BIP174: a signer must not sign with a sighash type other than the one
+    // an input asks for. Only `SIGHASH_ALL` is signed.
+    if let Some(input) = psbt.inputs.iter().position(|input| {
+        input
+            .sighash_type
+            .is_some_and(|asked| asked.ecdsa_hash_ty() != Ok(EcdsaSighashType::All))
+    }) {
+        return Err(SignError::UnsupportedSighash { input });
+    }
+
     // Sign everything first, so an error leaves nothing half signed.
     let mut signatures = Vec::new();
     let mut cache = SighashCache::new(&psbt.unsigned_tx);
@@ -100,6 +110,12 @@ pub enum SignError {
     /// The key isn't the master key of the wallet the PSBT was analysed
     /// against: another seed, or another network.
     NotWalletKey,
+    /// The input asks for a sighash type other than `SIGHASH_ALL`, the only
+    /// one this crate signs with.
+    UnsupportedSighash {
+        /// The input's index.
+        input: usize,
+    },
     /// An input couldn't be signed. An approved PSBT shouldn't get here;
     /// it's reported instead of panicking.
     Unsignable {
@@ -112,6 +128,9 @@ impl fmt::Display for SignError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SignError::NotWalletKey => f.write_str("key isn't the wallet's master key"),
+            SignError::UnsupportedSighash { input } => {
+                write!(f, "input {input} asks for a sighash type other than ALL")
+            }
             SignError::Unsignable { input } => write!(f, "input {input} can't be signed"),
         }
     }
@@ -189,6 +208,62 @@ mod tests {
         assert_eq!(
             sign(approved.clone(), &our_master()).unwrap(),
             sign(approved, &our_master()).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_sighash_other_than_all_signs_nothing() {
+        use bitcoin::psbt::PsbtSighashType;
+
+        for asked in [
+            EcdsaSighashType::None,
+            EcdsaSighashType::Single,
+            EcdsaSighashType::AllPlusAnyoneCanPay,
+        ] {
+            let approved = approved();
+            let (mut psbt, wallet, inputs) = approved.into_parts();
+            psbt.inputs[1].sighash_type = Some(PsbtSighashType::from(asked));
+            let approved = ApprovedPsbt::new(psbt, wallet, inputs);
+            assert_eq!(
+                sign(approved, &our_master()),
+                Err(SignError::UnsupportedSighash { input: 1 }),
+                "{asked}"
+            );
+        }
+    }
+
+    #[test]
+    fn asking_for_sighash_all_signs() {
+        use bitcoin::psbt::PsbtSighashType;
+
+        let (mut psbt, wallet, inputs) = approved().into_parts();
+        psbt.inputs[0].sighash_type = Some(PsbtSighashType::from(EcdsaSighashType::All));
+        assert!(sign(ApprovedPsbt::new(psbt, wallet, inputs), &our_master()).is_ok());
+    }
+
+    #[test]
+    fn a_re_encoded_xpub_still_signs() {
+        use alloc::format;
+
+        use bitcoin::bip32::{ChildNumber, Fingerprint};
+
+        use crate::testing::account;
+        use crate::wallet::Wallet;
+
+        // Same key and chain code, with the metadata a converter might reset.
+        let (origin, mut xpub, _) = account(NetworkKind::Test);
+        xpub.depth = 0;
+        xpub.parent_fingerprint = Fingerprint::default();
+        xpub.child_number = ChildNumber::from_normal_idx(0).unwrap();
+        let wallet = Wallet::new(
+            &format!("wpkh({origin}{xpub}/<0;1>/*)"),
+            bitcoin::Network::Regtest,
+        )
+        .unwrap();
+        assert!(
+            wallet
+                .account_key(&Secp256k1::new(), &our_master())
+                .is_some()
         );
     }
 

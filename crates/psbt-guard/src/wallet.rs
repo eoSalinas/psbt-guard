@@ -98,6 +98,11 @@ impl Wallet {
 
     /// The wallet's account private key, derived from `master` at the
     /// origin, if `master` is the root key of this wallet's seed.
+    ///
+    /// Only the key, chain code and network are compared: they are what
+    /// derives the wallet's addresses. Tools that re-encode an xpub may
+    /// change its depth or parent fingerprint, and the analysis ignores
+    /// those too.
     pub(crate) fn account_key<C: Signing>(
         &self,
         secp: &Secp256k1<C>,
@@ -107,7 +112,11 @@ impl Wallet {
             return None;
         }
         let account = master.derive_priv(secp, &self.origin).ok()?;
-        (Xpub::from_priv(secp, &account) == self.xpub).then_some(account)
+        let derived = Xpub::from_priv(secp, &account);
+        let same = derived.public_key == self.xpub.public_key
+            && derived.chain_code == self.xpub.chain_code
+            && derived.network == self.xpub.network;
+        same.then_some(account)
     }
 
     /// Checks one key source a PSBT gives for `key` in `script`.
