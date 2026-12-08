@@ -60,3 +60,19 @@ fn fake_change() {
     assert_eq!(analysis.violations(), [Violation::FakeChange { output: 1 }]);
     assert_eq!(kinds(&analysis), [OutputKind::Spend, OutputKind::Spend]);
 }
+
+#[test]
+fn the_clean_fixtures_approve() {
+    for name in ["simple-send", "with-change"] {
+        let analysis = analyze_fixture(name);
+        assert!(analysis.approve(&[]).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn fake_change_is_blocked() {
+    let blocked = analyze_fixture("fake-change").approve(&[]).unwrap_err();
+    assert_eq!(blocked.violations, [Violation::FakeChange { output: 1 }]);
+    assert!(blocked.refused.is_empty());
+    assert!(blocked.unacknowledged.is_empty());
+}
