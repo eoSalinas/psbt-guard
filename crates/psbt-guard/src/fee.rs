@@ -10,11 +10,11 @@ use bitcoin::Amount;
 
 use crate::analysis::{AmountCheck, Summary};
 use crate::finding::{Findings, Violation};
+use crate::inputs::ProvenInput;
 use crate::outputs::VerifiedOutputs;
-use crate::wallet::OurKey;
 
-/// Computes the fee and builds the summary, handing on each input's proven
-/// key for signing.
+/// Computes the fee and builds the summary, handing on what was proven about
+/// each input for signing.
 ///
 /// Returns `None`, with [`Violation::Malformed`], when the inputs or the
 /// outputs add up to more than can exist: a hostile PSBT can be built to
@@ -22,9 +22,9 @@ use crate::wallet::OurKey;
 pub(crate) fn summarize(
     verified: VerifiedOutputs,
     findings: &mut Findings,
-) -> Option<(Summary, Vec<Option<OurKey>>)> {
+) -> Option<(Summary, Vec<ProvenInput>)> {
     let (inputs, outputs) = verified.into_parts();
-    let (inputs, keys) = inputs.into_parts();
+    let (inputs, proven) = inputs.into_parts();
 
     let amount = |check: &AmountCheck| match *check {
         AmountCheck::Verified(amount) | AmountCheck::Unverified(amount) => amount,
@@ -47,7 +47,7 @@ pub(crate) fn summarize(
             None
         }
     };
-    Some((Summary::new(inputs, outputs, fee), keys))
+    Some((Summary::new(inputs, outputs, fee), proven))
 }
 
 /// The sum of the amounts, or `None` if it overflows or exceeds the 21

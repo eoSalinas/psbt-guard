@@ -4,9 +4,11 @@ use alloc::vec::Vec;
 
 use bitcoin::{Amount, Psbt, ScriptBuf};
 
+use crate::approval::SigningInput;
 use crate::approval::{ApprovedPsbt, Blocked};
 use crate::finding::{Concern, Findings, Severity, Violation};
-use crate::wallet::OurKey;
+use crate::inputs::ProvenInput;
+use crate::wallet::Wallet;
 
 /// Everything [`analyze`](crate::analyze) found out about a PSBT.
 ///
@@ -21,26 +23,32 @@ pub struct Analysis {
     concerns: Vec<(Concern, Severity)>,
 }
 
-/// What a complete analysis proved: the summary, the PSBT it describes, and
-/// the wallet key each input spends.
+/// What a complete analysis proved: the summary, the PSBT it describes, the
+/// wallet it was checked against, and what each input spends.
 ///
-/// Signing reads the keys from here, never from the PSBT's own key sources,
-/// which only count once the wallet has proven them.
+/// Signing reads keys and amounts from here, never from the PSBT's own
+/// claims, which only count once the wallet has proven them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Verified {
     summary: Summary,
     psbt: Psbt,
-    /// For each input, in the PSBT's order, the key a genuine claim proved;
-    /// `None` when nothing proved the input ours.
-    keys: Vec<Option<OurKey>>,
+    wallet: Wallet,
+    /// What was proven about each input, in the PSBT's order.
+    inputs: Vec<ProvenInput>,
 }
 
 impl Verified {
-    pub(crate) fn new(summary: Summary, psbt: Psbt, keys: Vec<Option<OurKey>>) -> Verified {
+    pub(crate) fn new(
+        summary: Summary,
+        psbt: Psbt,
+        wallet: Wallet,
+        inputs: Vec<ProvenInput>,
+    ) -> Verified {
         Verified {
             summary,
             psbt,
-            keys,
+            wallet,
+            inputs,
         }
     }
 }
@@ -108,8 +116,21 @@ impl Analysis {
         self.verified
             .as_ref()
             .and_then(|verified| {
-                let keys = verified.keys.iter().copied().collect::<Option<Vec<_>>>()?;
-                Some(ApprovedPsbt::new(verified.psbt.clone(), keys))
+                let inputs = verified
+                    .inputs
+                    .iter()
+                    .map(|input| {
+                        Some(SigningInput {
+                            key: input.key?,
+                            spent: input.spent.clone(),
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ApprovedPsbt::new(
+                    verified.psbt.clone(),
+                    verified.wallet.clone(),
+                    inputs,
+                ))
             })
             .ok_or(blocked)
     }
@@ -281,9 +302,9 @@ mod tests {
         let approved = crate::analyze(&psbt.serialize(), &wallet())
             .approve(&[])
             .unwrap();
-        let (signed, keys) = approved.into_parts();
+        let (signed, _, inputs) = approved.into_parts();
         assert_eq!(signed, psbt);
-        assert_eq!(keys.len(), 1);
+        assert_eq!(inputs.len(), 1);
     }
 
     #[test]
@@ -351,7 +372,7 @@ mod tests {
         let analysis = crate::analyze(&psbt.serialize(), &wallet());
         let verified = analysis.verified.expect("a complete analysis");
         assert_eq!(verified.psbt, psbt);
-        assert_eq!(verified.keys.len(), 1);
+        assert_eq!(verified.inputs.len(), 1);
     }
 
     #[test]

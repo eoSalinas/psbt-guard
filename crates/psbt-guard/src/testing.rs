@@ -34,6 +34,16 @@ fn account_from_seed(network: NetworkKind, seed: u8) -> (String, Xpub, Xpriv) {
     (origin, xpub, xpriv)
 }
 
+/// The root key of [`wallet`]'s seed.
+pub(crate) fn our_master() -> Xpriv {
+    Xpriv::new_master(NetworkKind::Test, &[7; 32]).unwrap()
+}
+
+/// The root key of another seed, the one [`their_key`] derives from.
+pub(crate) fn their_master() -> Xpriv {
+    Xpriv::new_master(NetworkKind::Test, &[8; 32]).unwrap()
+}
+
 /// The regtest wallet of [`account`].
 pub(crate) fn wallet() -> Wallet {
     let (origin, xpub, _) = account(NetworkKind::Test);

@@ -4,8 +4,8 @@ use alloc::string::String;
 use core::fmt;
 use core::str::FromStr;
 
-use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpub};
-use bitcoin::secp256k1::{self, Secp256k1, Verification};
+use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpriv, Xpub};
+use bitcoin::secp256k1::{self, Secp256k1, Signing, Verification};
 use bitcoin::{Network, NetworkKind, Script, ScriptBuf};
 use miniscript::descriptor::{DescriptorMultiXKey, DescriptorSecretKey, Wildcard};
 use miniscript::{Descriptor, DescriptorPublicKey};
@@ -94,6 +94,20 @@ impl Wallet {
     /// script into an address.
     pub fn network(&self) -> Network {
         self.network
+    }
+
+    /// The wallet's account private key, derived from `master` at the
+    /// origin, if `master` is the root key of this wallet's seed.
+    pub(crate) fn account_key<C: Signing>(
+        &self,
+        secp: &Secp256k1<C>,
+        master: &Xpriv,
+    ) -> Option<Xpriv> {
+        if master.fingerprint(secp) != self.fingerprint {
+            return None;
+        }
+        let account = master.derive_priv(secp, &self.origin).ok()?;
+        (Xpub::from_priv(secp, &account) == self.xpub).then_some(account)
     }
 
     /// Checks one key source a PSBT gives for `key` in `script`.
