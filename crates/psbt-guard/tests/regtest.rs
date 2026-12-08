@@ -116,3 +116,32 @@ fn the_clean_fixtures_get_a_valid_signature_per_input() {
         }
     }
 }
+
+/// Bitcoin Core signed the same fixtures with the same wallet: both use
+/// RFC 6979 nonces with low-R grinding, so the signatures must be identical.
+#[test]
+fn signatures_match_bitcoin_cores() {
+    use psbt_guard::bitcoin::Psbt;
+    use psbt_guard::bitcoin::bip32::Xpriv;
+
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/regtest");
+    let read = |file: &str| std::fs::read_to_string(format!("{dir}/{file}")).unwrap();
+    let master: Xpriv = read("wallet.tprv").trim().parse().unwrap();
+    for name in ["simple-send", "with-change"] {
+        let approved = analyze_fixture(name).approve(&[]).unwrap();
+        let ours = psbt_guard::sign(approved, &master).unwrap();
+        let core = STANDARD
+            .decode(read(&format!("{name}.core-signed.psbt")).trim())
+            .unwrap();
+        let core = Psbt::deserialize(&core).unwrap();
+
+        assert_eq!(ours.inputs.len(), core.inputs.len(), "{name}");
+        for (index, (ours, core)) in ours.inputs.iter().zip(&core.inputs).enumerate() {
+            assert!(
+                !core.partial_sigs.is_empty(),
+                "{name} input {index}: Core didn't sign"
+            );
+            assert_eq!(ours.partial_sigs, core.partial_sigs, "{name} input {index}");
+        }
+    }
+}
