@@ -230,6 +230,9 @@ fn describe_concern(concern: &Concern) -> String {
         Concern::UnverifiedInputAmounts => {
             "Two or more input amounts can't be proven: the real fee could be far higher.".into()
         }
+        Concern::NonStandardSighash { input, sighash } => format!(
+            "Input #{input} asks for sighash {sighash:#x}: its signature could be reused in a transaction you never saw."
+        ),
         _ => format!("Unknown concern: {concern:?}"),
     }
 }

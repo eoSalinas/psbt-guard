@@ -99,6 +99,22 @@ pub enum Concern {
     ///
     /// Severity: [`Severity::Refuse`].
     UnverifiedInputAmounts,
+    /// An input asks to be signed with a sighash type other than
+    /// `SIGHASH_ALL`.
+    ///
+    /// `NONE`, `SINGLE` and `ANYONECANPAY` make a signature commit to less
+    /// than the whole transaction, so a host can reuse it in a transaction
+    /// the user never saw. The amount rule of
+    /// [`AmountCheck::Verified`](crate::AmountCheck::Verified) also relies on
+    /// `SIGHASH_ALL`.
+    ///
+    /// Severity: [`Severity::Refuse`].
+    NonStandardSighash {
+        /// The input asking for it.
+        input: usize,
+        /// The sighash type it asks for, as `PSBT_IN_SIGHASH_TYPE` states it.
+        sighash: u32,
+    },
 }
 
 /// What the signer does with a [`Concern`].
