@@ -262,6 +262,11 @@ pub enum AmountCheck {
     ///   signatures from different sessions. This covers a transaction with
     ///   a single input.
     ///
+    ///   This second case relies on `SIGHASH_ALL`: a signature that commits
+    ///   to less of the transaction (`NONE`, `SINGLE`, `ANYONECANPAY`) can
+    ///   be reused in a transaction the user never saw. [`sign`](crate::sign)
+    ///   signs with `SIGHASH_ALL` only and refuses any other request.
+    ///
     /// A fee is `Verified` when every input amount is.
     Verified(Amount),
     /// Stated by the PSBT (`witness_utxo` only); nothing proves it. See
