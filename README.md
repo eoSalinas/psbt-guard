@@ -15,7 +15,7 @@ sign(ApprovedPsbt, &root key)    ─▶ the PSBT with your signatures
 
 Why it exists and how it works: [docs/design.md](docs/design.md).
 
-> **Status:** early: single-sig P2WPKH on test networks. Signing is on `main` and comes to crates.io in 0.0.3. The API may change in any `0.0.x` release.
+> **Status:** early: single-sig P2WPKH on test networks. The API may change in any `0.0.x` release.
 
 ## Try it
 
