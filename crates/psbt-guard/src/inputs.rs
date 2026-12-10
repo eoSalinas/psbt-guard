@@ -7,6 +7,7 @@
 use alloc::vec::Vec;
 
 use bitcoin::secp256k1::{Secp256k1, Verification};
+use bitcoin::sighash::EcdsaSighashType;
 use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
 
 use crate::analysis::{AmountCheck, Input};
@@ -73,6 +74,7 @@ pub(crate) fn verify_inputs<C: Verification>(
         .iter()
         .map(|txin| txin.previous_output);
     for (index, (outpoint, input)) in txins.zip(&psbt.inputs).enumerate() {
+        check_sighash(index, input, findings);
         let Some(output) = spent_output(index, outpoint, input, findings) else {
             complete = false;
             continue;
@@ -119,6 +121,26 @@ pub(crate) fn verify_inputs<C: Verification>(
         findings.concern(Concern::UnverifiedInputAmounts, Severity::Refuse);
     }
     complete.then_some(VerifiedInputs { inputs, proven })
+}
+
+/// Reports an input that asks for any sighash type but `SIGHASH_ALL`.
+/// Absent means `SIGHASH_ALL` (BIP174). `SIGHASH_DEFAULT` (0) exists only
+/// for Taproot, so it is non-standard on the segwit v0 inputs this crate
+/// signs.
+fn check_sighash(index: usize, input: &psbt::Input, findings: &mut Findings) {
+    let Some(sighash) = input.sighash_type else {
+        return;
+    };
+    let sighash = sighash.to_u32();
+    if sighash != EcdsaSighashType::All.to_u32() {
+        findings.concern(
+            Concern::NonStandardSighash {
+                input: index,
+                sighash,
+            },
+            Severity::Refuse,
+        );
+    }
 }
 
 /// The output an input spends, and whether the previous transaction proves it.
@@ -645,5 +667,60 @@ mod tests {
 
         let (_, findings) = run(&psbt);
         assert_eq!(findings.violations, vec![Violation::MixedInputPolicies]);
+    }
+
+    /// A PSBT spending one of our coins with the given sighash requested.
+    fn asking_for(sighash: Option<EcdsaSighashType>) -> Psbt {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        psbt.inputs[0].sighash_type = sighash.map(Into::into);
+        claim(&mut psbt, 0, &key);
+        psbt
+    }
+
+    #[test]
+    fn no_sighash_or_sighash_all_is_fine() {
+        for sighash in [None, Some(EcdsaSighashType::All)] {
+            let (verified, findings) = run(&asking_for(sighash));
+            assert!(verified.is_some(), "{sighash:?}");
+            assert!(findings.concerns.is_empty(), "{sighash:?}");
+        }
+    }
+
+    #[test]
+    fn any_other_sighash_is_refused() {
+        use EcdsaSighashType::*;
+        for sighash in [
+            None,
+            Single,
+            AllPlusAnyoneCanPay,
+            NonePlusAnyoneCanPay,
+            SinglePlusAnyoneCanPay,
+        ] {
+            let (_, findings) = run(&asking_for(Some(sighash)));
+            let concern = Concern::NonStandardSighash {
+                input: 0,
+                sighash: sighash.to_u32(),
+            };
+            assert_eq!(
+                findings.concerns,
+                [(concern, Severity::Refuse)],
+                "{sighash:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sighash_type_bitcoin_doesnt_define_is_refused() {
+        let mut psbt = asking_for(None);
+        psbt.inputs[0].sighash_type = Some(psbt::PsbtSighashType::from_u32(0x42));
+        let (_, findings) = run(&psbt);
+        let concern = Concern::NonStandardSighash {
+            input: 0,
+            sighash: 0x42,
+        };
+        assert_eq!(findings.concerns, [(concern, Severity::Refuse)]);
     }
 }

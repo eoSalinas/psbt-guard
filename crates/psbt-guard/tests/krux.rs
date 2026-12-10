@@ -137,14 +137,19 @@ fn own_outputs_at_the_index_window() {
 }
 
 #[test]
-#[ignore = "sighash checks: #34 (0.0.3)"]
 fn non_standard_sighash_is_refused() {
-    for file in [
-        "23-sighash-none.psbt",
-        "24-sighash-single.psbt",
-        "25-sighash-all-anyonecanpay.psbt",
+    for (file, sighash) in [
+        ("23-sighash-none.psbt", 0x02),
+        ("24-sighash-single.psbt", 0x03),
+        ("25-sighash-all-anyonecanpay.psbt", 0x81),
     ] {
-        assert!(is_refused(&analyze_case(file, WPKH)), "{file}");
+        let analysis = analyze_case(file, WPKH);
+        assert_eq!(
+            concerns(&analysis),
+            [Concern::NonStandardSighash { input: 0, sighash }],
+            "{file}"
+        );
+        assert!(is_refused(&analysis), "{file}");
     }
 }
 

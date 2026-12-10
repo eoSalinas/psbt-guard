@@ -40,12 +40,12 @@ inside the test, so the bytes carry none. Cases 22 to 25 are Krux's
 | 19–20 `*-at-index-window` | `test_distant_own_index_is_flagged` (index 1000, not flagged) | nothing; change and self-transfer at index 1000 |
 | 21 `op-return-zero-value` | `test_init_fails_with_op_return_output` | nothing (Krux refuses any `OP_RETURN`) |
 | 22 `sighash-all` | `test_check_sighash_allows_default_and_all` | nothing |
+| 23–25 `sighash-*` | `test_check_sighash_rejects_*` | `NonStandardSighash { input: 0, .. }` |
 
 Ignored until the crate supports them:
 
 | File | Krux test | Waits for |
 |---|---|---|
-| 23–25 `sighash-*` | `test_check_sighash_rejects_*` | [#34](https://github.com/eoSalinas/psbt-guard/issues/34), 0.0.3 |
 | 26–31 `*-beyond-index-window`, `*-at-huge-index*` | `test_distant_own_index_is_flagged` | `ChangeIndexBeyondWindow`, 0.0.5 |
 | 32 `op-return-with-value` | `test_init_fails_with_op_return_output` | [#37](https://github.com/eoSalinas/psbt-guard/issues/37), 0.0.5 |
 | 33–34 `*-psbt-v2` | `test_rejects_psbt_without_inputs` (version 2) | [#31](https://github.com/eoSalinas/psbt-guard/issues/31), 0.1.0 |
