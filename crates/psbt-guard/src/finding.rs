@@ -100,13 +100,15 @@ pub enum Concern {
     /// Severity: [`Severity::Refuse`].
     UnverifiedInputAmounts,
     /// An input asks to be signed with a sighash type other than
-    /// `SIGHASH_ALL`.
+    /// `SIGHASH_ALL` — or, for a non-Taproot wallet, `SIGHASH_DEFAULT`.
     ///
     /// `NONE`, `SINGLE` and `ANYONECANPAY` make a signature commit to less
     /// than the whole transaction, so a host can reuse it in a transaction
     /// the user never saw. The amount rule of
     /// [`AmountCheck::Verified`](crate::AmountCheck::Verified) also relies on
-    /// `SIGHASH_ALL`.
+    /// `SIGHASH_ALL`. For a Taproot wallet `SIGHASH_DEFAULT` commits to the
+    /// same data as `SIGHASH_ALL` (BIP341), so it is accepted there; for a
+    /// segwit v0 wallet it exists only for Taproot and stays refused.
     ///
     /// Severity: [`Severity::Refuse`].
     NonStandardSighash {

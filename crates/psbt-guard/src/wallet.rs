@@ -23,6 +23,9 @@ pub struct Wallet {
     /// The account key; addresses are `xpub/<branch>/<index>`.
     xpub: Xpub,
     network: Network,
+    /// Whether the descriptor's script type is Taproot. Only `wpkh` is
+    /// accepted yet, so this stays `false` until Taproot wallets land.
+    taproot: bool,
 }
 
 impl Wallet {
@@ -87,6 +90,7 @@ impl Wallet {
             origin,
             xpub: xkey.xkey,
             network,
+            taproot: false,
         })
     }
 
@@ -94,6 +98,15 @@ impl Wallet {
     /// script into an address.
     pub fn network(&self) -> Network {
         self.network
+    }
+
+    /// Whether the wallet's script type is Taproot (P2TR). The sighash
+    /// rules follow it: `SIGHASH_DEFAULT` commits to the same data as
+    /// `SIGHASH_ALL` for Taproot (BIP341) and is refused for segwit v0.
+    /// Only `wpkh` wallets can be built yet, so this is `false` until
+    /// Taproot wallets land.
+    pub(crate) fn is_taproot(&self) -> bool {
+        self.taproot
     }
 
     /// The wallet's account private key, derived from `master` at the
