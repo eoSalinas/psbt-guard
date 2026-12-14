@@ -7,7 +7,7 @@
 use alloc::vec::Vec;
 
 use bitcoin::secp256k1::{Secp256k1, Verification};
-use bitcoin::sighash::EcdsaSighashType;
+use bitcoin::sighash::{EcdsaSighashType, TapSighashType};
 use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
 
 use crate::analysis::{AmountCheck, Input};
@@ -74,7 +74,7 @@ pub(crate) fn verify_inputs<C: Verification>(
         .iter()
         .map(|txin| txin.previous_output);
     for (index, (outpoint, input)) in txins.zip(&psbt.inputs).enumerate() {
-        check_sighash(index, input, findings);
+        check_sighash(index, input, wallet.is_taproot(), findings);
         let Some(output) = spent_output(index, outpoint, input, findings) else {
             complete = false;
             continue;
@@ -123,16 +123,22 @@ pub(crate) fn verify_inputs<C: Verification>(
     complete.then_some(VerifiedInputs { inputs, proven })
 }
 
-/// Reports an input that asks for any sighash type but `SIGHASH_ALL`.
-/// Absent means `SIGHASH_ALL` (BIP174). `SIGHASH_DEFAULT` (0) exists only
-/// for Taproot, so it is non-standard on the segwit v0 inputs this crate
-/// signs.
-fn check_sighash(index: usize, input: &psbt::Input, findings: &mut Findings) {
+/// Reports an input that asks for any sighash type but `SIGHASH_ALL`, plus
+/// `SIGHASH_DEFAULT` (0) when the wallet's script type is not Taproot.
+///
+/// Absent means `SIGHASH_ALL` (BIP174) for ECDSA and `SIGHASH_DEFAULT` for
+/// Taproot (BIP341), both of which commit to the same data. `SIGHASH_DEFAULT`
+/// exists only for Taproot, so it is non-standard for a segwit v0 wallet
+/// even if an input happens to spend a P2TR script. `taproot` is the
+/// wallet's script type, from which the input's sighash rules follow.
+fn check_sighash(index: usize, input: &psbt::Input, taproot: bool, findings: &mut Findings) {
     let Some(sighash) = input.sighash_type else {
         return;
     };
     let sighash = sighash.to_u32();
-    if sighash != EcdsaSighashType::All.to_u32() {
+    let standard = sighash == EcdsaSighashType::All.to_u32()
+        || (taproot && sighash == TapSighashType::Default as u32);
+    if !standard {
         findings.concern(
             Concern::NonStandardSighash {
                 input: index,
@@ -710,6 +716,78 @@ mod tests {
                 "{sighash:?}"
             );
         }
+    }
+
+    /// The sighash concerns `check_sighash` raises for one input asking for
+    /// `sighash`, given the wallet's script type. Only `wpkh` wallets can be
+    /// built yet, so the Taproot branch is exercised here directly with
+    /// `taproot: true`, the value `verify_inputs` passes for a Taproot
+    /// wallet.
+    fn sighash_concerns(
+        sighash: Option<psbt::PsbtSighashType>,
+        taproot: bool,
+    ) -> Vec<(Concern, Severity)> {
+        let input = psbt::Input {
+            sighash_type: sighash,
+            ..Default::default()
+        };
+        let mut findings = Findings::default();
+        check_sighash(0, &input, taproot, &mut findings);
+        findings.concerns
+    }
+
+    #[test]
+    fn taproot_no_sighash_default_or_all_is_fine() {
+        for sighash in [
+            None,
+            Some(TapSighashType::Default.into()),
+            Some(TapSighashType::All.into()),
+        ] {
+            assert!(sighash_concerns(sighash, true).is_empty(), "{sighash:?}");
+        }
+    }
+
+    #[test]
+    fn taproot_any_other_sighash_is_refused() {
+        for sighash in [
+            TapSighashType::None,
+            TapSighashType::Single,
+            TapSighashType::AllPlusAnyoneCanPay,
+        ] {
+            let concern = Concern::NonStandardSighash {
+                input: 0,
+                sighash: sighash as u32,
+            };
+            assert_eq!(
+                sighash_concerns(Some(sighash.into()), true),
+                [(concern, Severity::Refuse)],
+                "{sighash:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sighash_default_is_refused_on_segwit_v0() {
+        let mut psbt = asking_for(None);
+        psbt.inputs[0].sighash_type = Some(TapSighashType::Default.into());
+        let (_, findings) = run(&psbt);
+        let concern = Concern::NonStandardSighash {
+            input: 0,
+            sighash: TapSighashType::Default as u32,
+        };
+        assert_eq!(findings.concerns, [(concern, Severity::Refuse)]);
+    }
+
+    #[test]
+    fn an_undefined_sighash_is_refused_on_taproot_too() {
+        let concern = Concern::NonStandardSighash {
+            input: 0,
+            sighash: 0x42,
+        };
+        assert_eq!(
+            sighash_concerns(Some(psbt::PsbtSighashType::from_u32(0x42)), true),
+            [(concern, Severity::Refuse)]
+        );
     }
 
     #[test]
