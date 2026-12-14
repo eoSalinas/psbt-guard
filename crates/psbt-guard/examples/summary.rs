@@ -6,7 +6,8 @@
 //! ```
 //!
 //! The PSBT file may be binary or base64. The descriptor is the wallet's
-//! public multipath descriptor, e.g. `wpkh([fingerprint/84'/1'/0']tpub.../<0;1>/*)`.
+//! public multipath descriptor, e.g. `wpkh([fingerprint/84'/1'/0']tpub.../<0;1>/*)` or
+//! `tr([fingerprint/86'/1'/0']tpub.../<0;1>/*)`.
 //! Try it with the regtest fixtures:
 //!
 //! ```text

@@ -50,6 +50,17 @@ pub(crate) fn wallet() -> Wallet {
     Wallet::new(&format!("wpkh({origin}{xpub}/<0;1>/*)"), Network::Regtest).unwrap()
 }
 
+/// The Taproot (BIP86 key-path) regtest wallet of [`account`].
+pub(crate) fn tr_wallet() -> Wallet {
+    let (origin, xpub, _) = account(NetworkKind::Test);
+    Wallet::new(&format!("tr({origin}{xpub}/<0;1>/*)"), Network::Regtest).unwrap()
+}
+
+/// The P2TR key-path script (BIP86) of `key`, as [`tr_wallet`] receives to.
+pub(crate) fn p2tr(key: &Key) -> ScriptBuf {
+    ScriptBuf::new_p2tr(&Secp256k1::new(), key.public_key.into(), None)
+}
+
 /// A key at `<branch>/<index>` of an account, with its P2WPKH script and the
 /// key source a PSBT would claim for it.
 pub(crate) struct Key {
