@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use bitcoin::secp256k1::{Secp256k1, Verification};
 use bitcoin::sighash::{EcdsaSighashType, TapSighashType};
-use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
+use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, XOnlyPublicKey, psbt};
 
 use crate::analysis::{AmountCheck, Input};
 use crate::finding::{Concern, Findings, Severity, Violation};
@@ -208,8 +208,14 @@ fn spent_output(
 }
 
 /// The wallet key a key source the input gives proves it spends, if any.
-/// Every source is checked: one about this wallet that its keys refute is
+/// Every source is checked, from `bip32_derivation` and `tap_key_origins`:
+/// one about this wallet that its keys refute is
 /// [`Violation::FalseInputClaim`], even next to a genuine one.
+///
+/// Taproot sources with leaf hashes are for script-path spends, and the
+/// wallet has no script tree, so they are about another wallet. A
+/// `tap_internal_key` is a claim too: once a source proves the key, an
+/// internal key other than it is false.
 fn our_key<C: Verification>(
     index: usize,
     wallet: &Wallet,
@@ -218,24 +224,27 @@ fn our_key<C: Verification>(
     script: &ScriptBuf,
     findings: &mut Findings,
 ) -> Option<OurKey> {
+    let ecdsa = (input.bip32_derivation.iter())
+        .map(|(key, source)| wallet.check(secp, key, source, script));
+    let taproot = (input.tap_key_origins.iter())
+        .filter(|(_, (leaves, _))| leaves.is_empty())
+        .map(|(key, (_, source))| wallet.check_x_only(secp, key, source, script));
     let mut ours = None;
-    for (key, source) in &input.bip32_derivation {
-        match wallet.check(secp, key, source, script) {
+    for claim in ecdsa.chain(taproot) {
+        match claim {
             Claim::Unrelated => {}
             Claim::False => findings.violation(Violation::FalseInputClaim { input: index }),
-            // A P2WPKH script pays one key, so every genuine source names
-            // the same one: keep the first.
-            Claim::Genuine {
-                branch,
-                index: address,
-            } => {
-                ours.get_or_insert(OurKey {
-                    key: *key,
-                    branch,
-                    index: address,
-                });
+            // The wallet's script pays one key, so every genuine source
+            // names the same one: keep the first.
+            Claim::Genuine(key) => {
+                ours.get_or_insert(key);
             }
         }
+    }
+    if let (Some(ours), Some(internal)) = (ours, input.tap_internal_key)
+        && XOnlyPublicKey::from(ours.key) != internal
+    {
+        findings.violation(Violation::FalseInputClaim { input: index });
     }
     ours
 }
@@ -248,7 +257,8 @@ mod tests {
 
     use super::*;
     use crate::testing::{
-        Key, claim, our_key, previous_tx, psbt_paying, psbt_spending, their_key, wallet,
+        Key, claim, claim_tap, our_key, p2tr, previous_tx, psbt_paying, psbt_spending, their_key,
+        tr_wallet, wallet,
     };
     use crate::wallet::Branch;
 
@@ -804,5 +814,104 @@ mod tests {
             sighash: 0x42,
         };
         assert_eq!(findings.concerns, [(concern, Severity::Refuse)]);
+    }
+
+    /// A PSBT spending one P2TR coin of [`tr_wallet`] at `key`, proven by
+    /// its previous transaction, with nothing claimed yet.
+    fn taproot_spending(key: &Key) -> Psbt {
+        let prev = previous_tx(&p2tr(key), 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        psbt
+    }
+
+    /// [`run`] against the Taproot wallet.
+    fn run_taproot(psbt: &Psbt) -> (Option<VerifiedInputs>, Findings) {
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let mut findings = Findings::default();
+        let secp = Secp256k1::verification_only();
+        let verified = verify_inputs(&psbt, &tr_wallet(), &secp, &mut findings);
+        (verified, findings)
+    }
+
+    #[test]
+    fn a_taproot_input_is_proven_ours_from_tap_key_origins() {
+        let key = our_key(0, 3);
+        let mut psbt = taproot_spending(&key);
+        claim_tap(&mut psbt, 0, &key);
+        psbt.inputs[0].tap_internal_key = Some(key.public_key.into());
+
+        let (verified, findings) = run_taproot(&psbt);
+        assert!(findings.violations.is_empty());
+        let proven = verified.unwrap().proven;
+        let ours = proven[0].key.unwrap();
+        assert_eq!(ours.key, key.public_key);
+        assert_eq!((ours.branch, ours.index), (Branch::Receive, 3));
+    }
+
+    #[test]
+    fn a_false_taproot_claim_is_refused() {
+        // Our source for index 3, but the x-only key of index 4.
+        let key = our_key(0, 3);
+        let mut psbt = taproot_spending(&key);
+        let lie = Key {
+            source: key.source.clone(),
+            ..our_key(0, 4)
+        };
+        claim_tap(&mut psbt, 0, &lie);
+
+        let (_, findings) = run_taproot(&psbt);
+        assert!(
+            findings
+                .violations
+                .contains(&Violation::FalseInputClaim { input: 0 })
+        );
+    }
+
+    #[test]
+    fn a_taproot_claim_for_a_wpkh_script_is_false() {
+        // Taproot source for a key of ours, on the P2WPKH script.
+        let key = our_key(0, 3);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        claim_tap(&mut psbt, 0, &key);
+
+        let (_, findings) = run_taproot(&psbt);
+        assert!(
+            findings
+                .violations
+                .contains(&Violation::FalseInputClaim { input: 0 })
+        );
+    }
+
+    #[test]
+    fn a_script_path_source_proves_nothing() {
+        use bitcoin::TapLeafHash;
+        use bitcoin::hashes::Hash;
+
+        let key = our_key(0, 3);
+        let mut psbt = taproot_spending(&key);
+        let leaf = TapLeafHash::from_byte_array([1; 32]);
+        psbt.inputs[0]
+            .tap_key_origins
+            .insert(key.public_key.into(), (vec![leaf], key.source.clone()));
+
+        let (_, findings) = run_taproot(&psbt);
+        assert_eq!(findings.violations, [Violation::MixedInputPolicies]);
+    }
+
+    #[test]
+    fn an_internal_key_other_than_the_proven_one_is_false() {
+        let key = our_key(0, 3);
+        let mut psbt = taproot_spending(&key);
+        claim_tap(&mut psbt, 0, &key);
+        psbt.inputs[0].tap_internal_key = Some(their_key(0, 3).public_key.into());
+
+        let (_, findings) = run_taproot(&psbt);
+        assert_eq!(
+            findings.violations,
+            [Violation::FalseInputClaim { input: 0 }]
+        );
     }
 }

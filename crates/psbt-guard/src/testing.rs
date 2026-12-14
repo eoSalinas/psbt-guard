@@ -161,3 +161,18 @@ pub(crate) fn claim(psbt: &mut Psbt, index: usize, key: &Key) {
         .bip32_derivation
         .insert(key.public_key, key.source.clone());
 }
+
+/// Claims `key` as the Taproot key-path key behind PSBT input `index`, with
+/// its x-only key and no leaf hashes.
+pub(crate) fn claim_tap(psbt: &mut Psbt, index: usize, key: &Key) {
+    psbt.inputs[index]
+        .tap_key_origins
+        .insert(key.public_key.into(), (Vec::new(), key.source.clone()));
+}
+
+/// Claims `key` as the Taproot key-path key behind PSBT output `index`.
+pub(crate) fn claim_tap_output(psbt: &mut Psbt, index: usize, key: &Key) {
+    psbt.outputs[index]
+        .tap_key_origins
+        .insert(key.public_key.into(), (Vec::new(), key.source.clone()));
+}
