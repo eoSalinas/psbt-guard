@@ -23,8 +23,7 @@ pub struct Wallet {
     /// The account key; addresses are `xpub/<branch>/<index>`.
     xpub: Xpub,
     network: Network,
-    /// Whether the descriptor's script type is Taproot. Only `wpkh` is
-    /// accepted yet, so this stays `false` until Taproot wallets land.
+    /// Whether the descriptor's script type is Taproot.
     taproot: bool,
 }
 

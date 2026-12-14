@@ -100,7 +100,7 @@ pub enum Concern {
     /// Severity: [`Severity::Refuse`].
     UnverifiedInputAmounts,
     /// An input asks to be signed with a sighash type other than
-    /// `SIGHASH_ALL` — or, for a non-Taproot wallet, `SIGHASH_DEFAULT`.
+    /// `SIGHASH_ALL` (or, for a non-Taproot wallet, `SIGHASH_DEFAULT`).
     ///
     /// `NONE`, `SINGLE` and `ANYONECANPAY` make a signature commit to less
     /// than the whole transaction, so a host can reuse it in a transaction
