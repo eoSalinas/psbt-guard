@@ -105,8 +105,12 @@ pub(crate) fn verify_inputs<C: Verification>(
     // unproven inputs: the host lies about each in a different session and
     // combines the signatures. With at most one, the only session that
     // signs it validly shows every amount truthfully.
+    //
+    // A Taproot signature (BIP341) commits to every input's amount and
+    // script, so a false amount anywhere makes every signature invalid: no
+    // amount needs the previous transaction.
     let unproven = spent.iter().filter(|output| !output.proven).count();
-    let any_unverified = unproven >= 2;
+    let any_unverified = unproven >= 2 && wallet.script_type() != ScriptType::Tr;
     let inputs = spent
         .into_iter()
         .map(|output| {
@@ -912,6 +916,51 @@ mod tests {
         assert_eq!(
             findings.violations,
             [Violation::FalseInputClaim { input: 0 }]
+        );
+    }
+
+    #[test]
+    fn taproot_amounts_from_witness_utxo_are_verified() {
+        // Two P2TR coins with only `witness_utxo`: for a segwit v0 wallet
+        // this is the BIP143 attack. A BIP341 signature commits to both
+        // amounts, so a lie about either one invalidates every signature,
+        // and there is nothing to refuse.
+        let (a, b) = (our_key(0, 0), our_key(1, 3));
+        let prevs = [
+            previous_tx(&p2tr(&a), 50_000, 1),
+            previous_tx(&p2tr(&b), 20_000, 2),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1]]);
+        for (index, (prev, key)) in prevs.iter().zip([&a, &b]).enumerate() {
+            psbt.inputs[index].witness_utxo = Some(prev.output[0].clone());
+            claim_tap(&mut psbt, index, key);
+        }
+
+        let (verified, findings) = run_taproot(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Verified(sats(50_000)),
+                AmountCheck::Verified(sats(20_000))
+            ]
+        );
+        assert!(findings.violations.is_empty());
+        assert!(findings.concerns.is_empty());
+    }
+
+    #[test]
+    fn a_taproot_previous_tx_is_still_checked() {
+        let key = our_key(0, 3);
+        let mut psbt = taproot_spending(&key);
+        claim_tap(&mut psbt, 0, &key);
+        let mut lie = psbt.inputs[0].non_witness_utxo.as_ref().unwrap().output[0].clone();
+        lie.value = sats(1);
+        psbt.inputs[0].witness_utxo = Some(lie);
+
+        let (_, findings) = run_taproot(&psbt);
+        assert_eq!(
+            findings.violations,
+            [Violation::InconsistentInput { input: 0 }]
         );
     }
 }

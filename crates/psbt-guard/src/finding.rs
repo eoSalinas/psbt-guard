@@ -97,6 +97,9 @@ pub enum Concern {
     /// amount. Many coordinators don't send it, so some signers warn instead
     /// of refusing.
     ///
+    /// Never raised for a Taproot wallet: a Taproot signature commits to
+    /// every input's amount (BIP341), so the attack doesn't work there.
+    ///
     /// Severity: [`Severity::Refuse`].
     UnverifiedInputAmounts,
     /// An input asks to be signed with a sighash type other than

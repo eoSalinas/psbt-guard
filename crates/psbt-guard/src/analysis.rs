@@ -252,7 +252,7 @@ pub enum OutputKind {
 /// The result of checking an amount: proven, or only stated by the PSBT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AmountCheck {
-    /// Proven, one of two ways:
+    /// Proven, one of three ways:
     ///
     /// - the full previous transaction was given and its hash matches the
     ///   input's txid;
@@ -261,11 +261,15 @@ pub enum AmountCheck {
     ///   invalid, and the attack needs a second unproven amount to combine
     ///   signatures from different sessions. This covers a transaction with
     ///   a single input.
+    /// - the wallet is Taproot: every signature commits to the amounts and
+    ///   scripts of all inputs (BIP341), so a false amount in any input
+    ///   makes every signature invalid, and `witness_utxo` is enough.
     ///
-    ///   This second case relies on `SIGHASH_ALL`: a signature that commits
-    ///   to less of the transaction (`NONE`, `SINGLE`, `ANYONECANPAY`) can
-    ///   be reused in a transaction the user never saw. [`sign`](crate::sign)
-    ///   signs with `SIGHASH_ALL` only and refuses any other request.
+    ///   The last two cases rely on `SIGHASH_ALL` (or, for Taproot,
+    ///   `SIGHASH_DEFAULT`): a signature that commits to less of the
+    ///   transaction (`NONE`, `SINGLE`, `ANYONECANPAY`) can be reused in a
+    ///   transaction the user never saw. [`analyze`](crate::analyze) refuses
+    ///   any other request.
     ///
     /// A fee is `Verified` when every input amount is.
     Verified(Amount),
