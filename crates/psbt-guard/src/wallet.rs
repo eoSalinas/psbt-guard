@@ -6,11 +6,12 @@ use core::str::FromStr;
 
 use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, KeySource, Xpriv, Xpub};
 use bitcoin::secp256k1::{self, Secp256k1, Signing, Verification};
-use bitcoin::{Network, NetworkKind, Script, ScriptBuf};
+use bitcoin::{Network, NetworkKind, Script, ScriptBuf, XOnlyPublicKey};
 use miniscript::descriptor::{DescriptorMultiXKey, DescriptorSecretKey, Wildcard};
 use miniscript::{Descriptor, DescriptorPublicKey};
 
-/// A validated wallet: a single-sig P2WPKH descriptor and its network.
+/// A validated wallet: a single-sig descriptor, P2WPKH or Taproot key-path,
+/// and its network.
 ///
 /// [`Wallet::new`] is the only way to build one, and it checks the
 /// descriptor once, so nothing downstream checks it again.
@@ -23,18 +24,31 @@ pub struct Wallet {
     /// The account key; addresses are `xpub/<branch>/<index>`.
     xpub: Xpub,
     network: Network,
-    /// Whether the descriptor's script type is Taproot.
-    taproot: bool,
+    /// What the wallet's addresses pay to.
+    script_type: ScriptType,
+}
+
+/// The script type of a [`Wallet`]: how it turns a derived key into the
+/// `script_pubkey` it receives to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptType {
+    /// `wpkh()`: P2WPKH, segwit v0.
+    Wpkh,
+    /// `tr()` with no script tree: P2TR key-path (BIP86), the derived key
+    /// tweaked with no merkle root.
+    Tr,
 }
 
 impl Wallet {
     /// Validates a descriptor for `network` and builds the wallet.
     ///
-    /// The descriptor must be single-sig `wpkh` with public keys only, a key
-    /// origin, and both branches in one multipath descriptor:
+    /// The descriptor must be single-sig `wpkh`, or `tr` with no script tree,
+    /// with public keys only, a key origin, and both branches in one
+    /// multipath descriptor:
     ///
     /// ```text
     /// wpkh([d34db33f/84'/1'/0']tpub.../<0;1>/*)
+    /// tr([d34db33f/86'/1'/0']tpub.../<0;1>/*)
     /// ```
     ///
     /// The origin is how the crate matches the derivations a PSBT claims; the
@@ -54,10 +68,12 @@ impl Wallet {
         // Parse the structure with keys as plain strings first, so a private
         // key is recognised without ever being parsed into a usable key.
         let generic = Descriptor::<String>::from_str(descriptor).map_err(|_| WalletError::Parse)?;
-        let Descriptor::Wpkh(wpkh) = generic else {
-            return Err(WalletError::NotWpkh);
+        let (key, script_type) = match &generic {
+            Descriptor::Wpkh(wpkh) => (wpkh.as_inner(), ScriptType::Wpkh),
+            // Script-path spends need the tree's policies checked too.
+            Descriptor::Tr(tr) if tr.tap_tree().is_none() => (tr.internal_key(), ScriptType::Tr),
+            _ => return Err(WalletError::UnsupportedScriptType),
         };
-        let key = wpkh.as_inner();
         if DescriptorSecretKey::from_str(key).is_ok() {
             return Err(WalletError::PrivateKey);
         }
@@ -89,7 +105,7 @@ impl Wallet {
             origin,
             xpub: xkey.xkey,
             network,
-            taproot: false,
+            script_type,
         })
     }
 
@@ -99,13 +115,23 @@ impl Wallet {
         self.network
     }
 
-    /// Whether the wallet's script type is Taproot (P2TR). The sighash
-    /// rules follow it: `SIGHASH_DEFAULT` commits to the same data as
-    /// `SIGHASH_ALL` for Taproot (BIP341) and is refused for segwit v0.
-    /// Only `wpkh` wallets can be built yet, so this is `false` until
-    /// Taproot wallets land.
-    pub(crate) fn is_taproot(&self) -> bool {
-        self.taproot
+    /// The wallet's script type. The sighash rules follow it:
+    /// `SIGHASH_DEFAULT` commits to the same data as `SIGHASH_ALL` for
+    /// Taproot (BIP341) and is refused for segwit v0.
+    pub(crate) fn script_type(&self) -> ScriptType {
+        self.script_type
+    }
+
+    /// The `script_pubkey` the wallet receives to for `key`.
+    fn script_pubkey<C: Verification>(
+        &self,
+        secp: &Secp256k1<C>,
+        key: bitcoin::CompressedPublicKey,
+    ) -> ScriptBuf {
+        match self.script_type {
+            ScriptType::Wpkh => ScriptBuf::new_p2wpkh(&key.wpubkey_hash()),
+            ScriptType::Tr => ScriptBuf::new_p2tr(secp, XOnlyPublicKey::from(key.0), None),
+        }
     }
 
     /// The wallet's account private key, derived from `master` at the
@@ -136,7 +162,7 @@ impl Wallet {
     /// A source naming this wallet's fingerprint under its origin is a claim
     /// the wallet can prove or refute: the rest of the path must be
     /// `<0 or 1>/<unhardened index>`, it must derive `key`, and `script` must
-    /// pay `key`. Any other source is about another wallet, possibly of the
+    /// be the wallet's script for `key`. Any other source is about another wallet, possibly of the
     /// same seed, and proves nothing either way.
     pub(crate) fn check<C: Verification>(
         &self,
@@ -167,7 +193,7 @@ impl Wallet {
             return Claim::False;
         };
         let derived = derived.to_pub();
-        if derived.0 != *key || *script != ScriptBuf::new_p2wpkh(&derived.wpubkey_hash()) {
+        if derived.0 != *key || *script != self.script_pubkey(secp, derived) {
             return Claim::False;
         }
         Claim::Genuine { branch, index }
@@ -233,8 +259,9 @@ fn is_receive_and_change<K: miniscript::descriptor::InnerXKey>(
 pub enum WalletError {
     /// Not a valid descriptor.
     Parse,
-    /// Not single-sig `wpkh`. Other script types come in later versions.
-    NotWpkh,
+    /// Not single-sig `wpkh`, nor `tr` without a script tree. Other script
+    /// types come in later versions.
+    UnsupportedScriptType,
     /// Contains a private key. The wallet holds public keys only.
     PrivateKey,
     /// The key has no origin (`[fingerprint/path]`), so the derivations a
@@ -253,7 +280,7 @@ impl fmt::Display for WalletError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             WalletError::Parse => "not a valid descriptor",
-            WalletError::NotWpkh => "not a single-sig wpkh descriptor",
+            WalletError::UnsupportedScriptType => "script type isn't supported",
             WalletError::PrivateKey => "descriptor contains a private key",
             WalletError::MissingOrigin => "key has no origin",
             WalletError::NotMultipath => "descriptor doesn't end in /<0;1>/*",
@@ -337,21 +364,78 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_key_path_tr_with_origin() {
+        let (origin, xpub, _) = testnet();
+        let descriptor = format!("tr({origin}{xpub}/<0;1>/*)");
+        let wallet = Wallet::new(&descriptor, Network::Regtest).unwrap();
+        assert_eq!(wallet.script_type(), ScriptType::Tr);
+        let wpkh = Wallet::new(&format!("wpkh({origin}{xpub}/<0;1>/*)"), Network::Regtest);
+        assert_eq!(wpkh.unwrap().script_type(), ScriptType::Wpkh);
+    }
+
+    #[test]
     fn refuses_other_script_types() {
         let (origin, xpub, _) = testnet();
         let key = format!("{origin}{xpub}/<0;1>/*");
+        // The generator point: any valid x-only key will do for a leaf.
+        let leaf = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         for descriptor in [
             format!("pkh({key})"),
             format!("sh(wpkh({key}))"),
-            format!("tr({key})"),
             format!("wsh(pk({key}))"),
+            format!("tr({key},pk({leaf}))"),
         ] {
             assert_eq!(
                 Wallet::new(&descriptor, Network::Regtest),
-                Err(WalletError::NotWpkh),
+                Err(WalletError::UnsupportedScriptType),
                 "{descriptor}"
             );
         }
+    }
+
+    #[test]
+    fn a_tr_key_follows_the_same_rules() {
+        let (origin, xpub, xpriv) = testnet();
+        let (_, mainnet, _) = account(NetworkKind::Main);
+        for (descriptor, error) in [
+            (
+                format!("tr({origin}{xpriv}/<0;1>/*)"),
+                WalletError::PrivateKey,
+            ),
+            (format!("tr({xpub}/<0;1>/*)"), WalletError::MissingOrigin),
+            (format!("tr({origin}{xpub}/0/*)"), WalletError::NotMultipath),
+            (
+                format!("tr({origin}{mainnet}/<0;1>/*)"),
+                WalletError::NetworkMismatch,
+            ),
+        ] {
+            assert_eq!(
+                Wallet::new(&descriptor, Network::Regtest),
+                Err(error),
+                "{descriptor}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tr_wallet_proves_only_its_p2tr_script() {
+        use crate::testing::{our_key, p2tr};
+
+        let secp = Secp256k1::verification_only();
+        let key = our_key(1, 4);
+        let wallet = crate::testing::tr_wallet();
+        assert_eq!(
+            wallet.check(&secp, &key.public_key, &key.source, &p2tr(&key)),
+            Claim::Genuine {
+                branch: Branch::Change,
+                index: 4
+            }
+        );
+        // Our key, but the P2WPKH script a `wpkh` wallet would use.
+        assert_eq!(
+            wallet.check(&secp, &key.public_key, &key.source, &key.script),
+            Claim::False
+        );
     }
 
     #[test]

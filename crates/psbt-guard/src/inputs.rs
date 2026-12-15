@@ -12,7 +12,7 @@ use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, psbt};
 
 use crate::analysis::{AmountCheck, Input};
 use crate::finding::{Concern, Findings, Severity, Violation};
-use crate::wallet::{Claim, OurKey, Wallet};
+use crate::wallet::{Claim, OurKey, ScriptType, Wallet};
 
 /// Parses the PSBT bytes. Anything `rust-bitcoin` refuses, including
 /// BIP174 rule breaks it checks while parsing, is [`Violation::Malformed`].
@@ -74,7 +74,12 @@ pub(crate) fn verify_inputs<C: Verification>(
         .iter()
         .map(|txin| txin.previous_output);
     for (index, (outpoint, input)) in txins.zip(&psbt.inputs).enumerate() {
-        check_sighash(index, input, wallet.is_taproot(), findings);
+        check_sighash(
+            index,
+            input,
+            wallet.script_type() == ScriptType::Tr,
+            findings,
+        );
         let Some(output) = spent_output(index, outpoint, input, findings) else {
             complete = false;
             continue;
@@ -719,10 +724,9 @@ mod tests {
     }
 
     /// The sighash concerns `check_sighash` raises for one input asking for
-    /// `sighash`, given the wallet's script type. Only `wpkh` wallets can be
-    /// built yet, so the Taproot branch is exercised here directly with
-    /// `taproot: true`, the value `verify_inputs` passes for a Taproot
-    /// wallet.
+    /// `sighash`, given whether the wallet is Taproot, as `verify_inputs`
+    /// passes it. Called directly, so a test needs no input the wallet can
+    /// prove.
     fn sighash_concerns(
         sighash: Option<psbt::PsbtSighashType>,
         taproot: bool,

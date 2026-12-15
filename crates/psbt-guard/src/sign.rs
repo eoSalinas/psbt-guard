@@ -10,7 +10,7 @@ use bitcoin::sighash::{EcdsaSighashType, SighashCache};
 use bitcoin::{Psbt, ecdsa};
 
 use crate::approval::ApprovedPsbt;
-use crate::wallet::Branch;
+use crate::wallet::{Branch, ScriptType};
 
 /// Signs every input of an approved PSBT with the wallet's key.
 ///
@@ -40,6 +40,9 @@ use crate::wallet::Branch;
 pub fn sign(approved: ApprovedPsbt, master: &Xpriv) -> Result<Psbt, SignError> {
     let secp = Secp256k1::signing_only();
     let (mut psbt, wallet, inputs) = approved.into_parts();
+    if wallet.script_type() != ScriptType::Wpkh {
+        return Err(SignError::UnsupportedWallet);
+    }
     let account = wallet
         .account_key(&secp, master)
         .ok_or(SignError::NotWalletKey)?;
@@ -117,6 +120,9 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv) -> Result<Psbt, SignError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SignError {
+    /// The wallet's script type can't be signed for yet: only P2WPKH is.
+    /// Taproot wallets can be analysed, not signed.
+    UnsupportedWallet,
     /// The key isn't the master key of the wallet the PSBT was analysed
     /// against: another seed, or another network.
     NotWalletKey,
@@ -144,6 +150,7 @@ pub enum SignError {
 impl fmt::Display for SignError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            SignError::UnsupportedWallet => f.write_str("can't sign for this wallet type yet"),
             SignError::NotWalletKey => f.write_str("key isn't the wallet's master key"),
             SignError::FinalizedInput { input } => write!(f, "input {input} is already finalized"),
             SignError::UnsupportedSighash { input } => {
@@ -300,6 +307,27 @@ mod tests {
             wallet
                 .account_key(&Secp256k1::new(), &our_master())
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn a_taproot_wallet_signs_nothing_yet() {
+        use crate::testing::{p2tr, tr_wallet};
+
+        // A P2TR coin of the Taproot wallet, proven ours and approved: an
+        // ECDSA signature for it would be invalid, so nothing is signed.
+        let key = our_key(0, 3);
+        let script = p2tr(&key);
+        let prev = previous_tx(&script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &key);
+        let approved = crate::analyze(&psbt.serialize(), &tr_wallet())
+            .approve(&[])
+            .unwrap();
+        assert_eq!(
+            sign(approved, &our_master()),
+            Err(SignError::UnsupportedWallet)
         );
     }
 

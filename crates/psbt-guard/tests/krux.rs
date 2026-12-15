@@ -230,3 +230,19 @@ fn forged_change_in_other_wallet_types_is_refused() {
         }
     }
 }
+
+/// A Taproot wallet can be built and its PSBTs analysed before Taproot key
+/// sources are read (#64): nothing proves the forged change, so it is
+/// refused all the same.
+#[test]
+fn taproot_psbts_are_analysed_without_panicking() {
+    let tr = "tr([73c5da0a/86h/1h/0h]tpubDDfvzhdVV4unsoKt5aE6dcsNsfeWbTgmLZPi8LQDYU2xixrYemMfWJ3BaVneH3u7DBQePdTwhpybaKRU95pi6PMUtLPBJLVQRpzEnjfjZzX/<0;1>/*)";
+    for file in [
+        "39-p2tr-forged-change-keeps-our-key.psbt",
+        "40-p2tr-forged-change-lists-other-key.psbt",
+    ] {
+        let analysis = analyze_case(file, tr);
+        assert!(is_refused(&analysis), "{file}");
+        assert!(analysis.approve(&[]).is_err(), "{file}");
+    }
+}
