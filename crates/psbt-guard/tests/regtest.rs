@@ -90,7 +90,7 @@ fn the_clean_fixtures_get_a_valid_signature_per_input() {
     let secp = Secp256k1::verification_only();
     for name in ["simple-send", "with-change"] {
         let approved = analyze_fixture(name).approve(&[]).unwrap();
-        let signed = psbt_guard::sign(approved, &master).unwrap();
+        let signed = psbt_guard::sign(approved, &master, [0; 32]).unwrap();
 
         let mut cache = SighashCache::new(&signed.unsigned_tx);
         for (index, input) in signed.inputs.iter().enumerate() {
@@ -129,7 +129,7 @@ fn signatures_match_bitcoin_cores() {
     let master: Xpriv = read("wallet.tprv").trim().parse().unwrap();
     for name in ["simple-send", "with-change"] {
         let approved = analyze_fixture(name).approve(&[]).unwrap();
-        let ours = psbt_guard::sign(approved, &master).unwrap();
+        let ours = psbt_guard::sign(approved, &master, [0; 32]).unwrap();
         let core = STANDARD
             .decode(read(&format!("{name}.core-signed.psbt")).trim())
             .unwrap();

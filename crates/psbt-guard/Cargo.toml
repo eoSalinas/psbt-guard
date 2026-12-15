@@ -18,4 +18,5 @@ bitcoin = { version = "0.32", default-features = false }
 miniscript = { version = "13", default-features = false }
 
 [dev-dependencies]
-bitcoin = { version = "0.32", features = ["base64"] }
+# rand-std: the example takes BIP340 auxiliary randomness from the OS.
+bitcoin = { version = "0.32", features = ["base64", "rand-std"] }

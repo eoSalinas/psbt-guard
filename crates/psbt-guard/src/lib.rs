@@ -10,14 +10,15 @@
 //! go in, a decision and data come out.
 //!
 //! ```text
-//! Wallet::new(descriptor, network) ─▶ Wallet
-//! analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
-//! analysis.approve(&acks)          ─▶ ApprovedPsbt, or Blocked with the findings
-//! sign(ApprovedPsbt, &master)      ─▶ the PSBT with our signatures
+//! Wallet::new(descriptor, network)      ─▶ Wallet
+//! analyze(psbt bytes, &Wallet)          ─▶ Analysis { summary, violations, concerns }
+//! analysis.approve(&acks)               ─▶ ApprovedPsbt, or Blocked with the findings
+//! sign(ApprovedPsbt, &master, aux_rand) ─▶ the PSBT with our signatures
 //! ```
 //!
-//! Status: early. [`analyze`] verifies single-sig P2WPKH PSBTs on test
-//! networks; the API may change in any `0.0.x` release.
+//! Status: early. [`analyze`] verifies single-sig P2WPKH and Taproot
+//! key-path PSBTs on test networks; the API may change in any `0.0.x`
+//! release.
 
 #![no_std]
 #![forbid(unsafe_code)]
