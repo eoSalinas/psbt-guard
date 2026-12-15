@@ -21,58 +21,81 @@ tprv=$(cat "$out/wallet.tprv")
 
 # A miner wallet funds ours and provides the external addresses.
 cli createwallet miner >/dev/null
-cli -named createwallet wallet_name=ours blank=true >/dev/null
-import='[]'
-for branch in 0 1; do
-    desc="wpkh($tprv/84h/1h/0h/$branch/*)"
-    checksum=$(cli getdescriptorinfo "$desc" | jq -r .checksum)
-    internal=$([ "$branch" = 1 ] && echo true || echo false)
-    import=$(jq -c --arg d "$desc#$checksum" --argjson i "$internal" \
-        '. + [{desc: $d, active: true, internal: $i, timestamp: "now", range: [0, 100]}]' <<<"$import")
-done
-cli -rpcwallet=ours importdescriptors "$import" | jq -e 'all(.success)' >/dev/null
-
 miner=$(cli -rpcwallet=miner getnewaddress)
 cli generatetoaddress 101 "$miner" >/dev/null
-for amount in 1.0 0.6 0.5; do
-    cli -rpcwallet=miner sendtoaddress "$(cli -rpcwallet=ours getnewaddress)" "$amount" >/dev/null
-done
-cli generatetoaddress 1 "$miner" >/dev/null
-
-utxo() { cli -rpcwallet=ours listunspent | jq -c --argjson a "$1" '[.[] | select(.amount == $a) | {txid, vout}][0]'; }
 payee=$(cli -rpcwallet=miner getnewaddress)
-
-# simple-send: one input, its whole amount to the payee minus the fee, no change.
-cli -rpcwallet=ours -named walletcreatefundedpsbt \
-    inputs="[$(utxo 1.0)]" outputs="[{\"$payee\": 1.0}]" \
-    options='{"add_inputs": false, "subtractFeeFromOutputs": [0], "fee_rate": 2}' psbt_version=0 \
-    | jq -r .psbt >"$out/simple-send.psbt"
-
-# with-change: two inputs, change at output 1.
-cli -rpcwallet=ours -named walletcreatefundedpsbt \
-    inputs="[$(utxo 0.6), $(utxo 0.5)]" outputs="[{\"$payee\": 0.8}]" \
-    options='{"add_inputs": false, "changePosition": 1, "fee_rate": 2}' psbt_version=0 \
-    | jq -r .psbt >"$out/with-change.psbt"
-
-# fake-change: with-change, with the change output paying the attacker while
-# keeping our derivation path.
 attacker=$(cli -rpcwallet=miner getaddressinfo "$(cli -rpcwallet=miner getnewaddress)" | jq -r .scriptPubKey)
-(cd "$out" && cargo xtask fake-change "$out/with-change.psbt" "$out/fake-change.psbt" "$attacker")
 
-# Core's own signatures for the PSBTs it accepts, to compare with sign()'s.
-# finalize=false keeps them in partial_sigs, where sign() puts its own.
-for f in simple-send with-change; do
-    cli -rpcwallet=ours -named walletprocesspsbt \
-        psbt="$(cat "$out/$f.psbt")" sign=true sighashtype=ALL finalize=false \
-        | jq -r .psbt >"$out/$f.core-signed.psbt"
+# One wallet per script type, from the same root key: P2WPKH at m/84'/1'/0'
+# (files without a prefix) and BIP86 Taproot at m/86'/1'/0' (prefix `tr-`).
+for kind in wpkh tr; do
+    case $kind in
+        wpkh) purpose=84; prefix=; sighash=ALL; type=bech32 ;;
+        tr) purpose=86; prefix=tr-; sighash=DEFAULT; type=bech32m ;;
+    esac
+    wallet=ours_$kind
+    rpc() { cli -rpcwallet="$wallet" "$@"; }
+
+    cli -named createwallet wallet_name="$wallet" blank=true >/dev/null
+    import='[]'
+    for branch in 0 1; do
+        desc="$kind($tprv/${purpose}h/1h/0h/$branch/*)"
+        checksum=$(cli getdescriptorinfo "$desc" | jq -r .checksum)
+        internal=$([ "$branch" = 1 ] && echo true || echo false)
+        import=$(jq -c --arg d "$desc#$checksum" --argjson i "$internal" \
+            '. + [{desc: $d, active: true, internal: $i, timestamp: "now", range: [0, 100]}]' <<<"$import")
+    done
+    rpc importdescriptors "$import" | jq -e 'all(.success)' >/dev/null
+
+    for amount in 1.0 0.6 0.5; do
+        cli -rpcwallet=miner sendtoaddress "$(rpc getnewaddress "" $type)" "$amount" >/dev/null
+    done
+    cli generatetoaddress 1 "$miner" >/dev/null
+
+    utxo() { rpc listunspent | jq -c --argjson a "$1" '[.[] | select(.amount == $a) | {txid, vout}][0]'; }
+
+    # simple-send: one input, its whole amount to the payee minus the fee, no change.
+    rpc -named walletcreatefundedpsbt \
+        inputs="[$(utxo 1.0)]" outputs="[{\"$payee\": 1.0}]" \
+        options="{\"add_inputs\": false, \"subtractFeeFromOutputs\": [0], \"fee_rate\": 2, \"change_type\": \"$type\"}" psbt_version=0 \
+        | jq -r .psbt >"$out/${prefix}simple-send.psbt"
+
+    # with-change: two inputs, change at output 1.
+    rpc -named walletcreatefundedpsbt \
+        inputs="[$(utxo 0.6), $(utxo 0.5)]" outputs="[{\"$payee\": 0.8}]" \
+        options="{\"add_inputs\": false, \"changePosition\": 1, \"fee_rate\": 2, \"change_type\": \"$type\"}" psbt_version=0 \
+        | jq -r .psbt >"$out/${prefix}with-change.psbt"
+
+    # fake-change: with-change, with the change output paying the attacker
+    # while keeping our derivation path.
+    (cd "$out" && cargo xtask fake-change "$out/${prefix}with-change.psbt" "$out/${prefix}fake-change.psbt" "$attacker")
+
+    # Core's own signatures for the PSBTs it accepts, to compare with
+    # sign()'s. finalize=false keeps them in partial_sigs or tap_key_sig,
+    # where sign() puts its own.
+    for f in simple-send with-change; do
+        rpc -named walletprocesspsbt \
+            psbt="$(cat "$out/$prefix$f.psbt")" sign=true sighashtype=$sighash finalize=false \
+            | jq -r .psbt >"$out/$prefix$f.core-signed.psbt"
+    done
+
+    # The public descriptor, joined into the multipath form Wallet::new accepts.
+    rpc listdescriptors \
+        | jq -r '.descriptors[] | select(.internal == false) | .desc' \
+        | sed -e 's/#.*//' -e 's|/0/\*)|/<0;1>/*)|' >"$out/${prefix}wallet.descriptor"
+
+    # Core accepts what sign() produces: finalize our signed PSBT and ask the
+    # mempool. The example prints the signed PSBT on its last line.
+    for f in simple-send with-change; do
+        signed=$(cargo run -q --example summary -- "$out/$prefix$f.psbt" \
+            "$(cat "$out/${prefix}wallet.descriptor")" "$tprv" | tail -n 1)
+        hex=$(cli finalizepsbt "$signed" | jq -er 'select(.complete) | .hex')
+        cli testmempoolaccept "[\"$hex\"]" | jq -e '.[0].allowed' >/dev/null
+        echo "$prefix$f: signed by sign(), accepted by Core's mempool"
+    done
 done
-
-# The public descriptor, joined into the multipath form Wallet::new accepts.
-cli -rpcwallet=ours listdescriptors \
-    | jq -r '.descriptors[] | select(.internal == false) | .desc' \
-    | sed -e 's/#.*//' -e 's|/0/\*)|/<0;1>/*)|' >"$out/wallet.descriptor"
 
 echo "core: $(bitcoind -version | head -1)"
-for f in simple-send with-change; do
+for f in simple-send with-change tr-simple-send tr-with-change; do
     echo "$f: $(cli decodepsbt "$(cat "$out/$f.psbt")" | jq -c '[.inputs[] | has("non_witness_utxo")]') non_witness_utxo per input"
 done

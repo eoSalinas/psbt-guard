@@ -30,12 +30,15 @@ fn fake_change(input: &str, output: &str, script: &str) -> Result<(), String> {
     let mut psbt = Psbt::from_str(text.trim()).map_err(|e| format!("{input}: {e}"))?;
     let attacker = ScriptBuf::from_hex(script).map_err(|e| format!("script: {e}"))?;
 
-    // The change is the output that carries a derivation path.
+    // The change is the output that carries a derivation path, segwit v0
+    // or Taproot.
     let mut change = psbt
         .outputs
         .iter()
         .enumerate()
-        .filter(|(_, output)| !output.bip32_derivation.is_empty())
+        .filter(|(_, output)| {
+            !output.bip32_derivation.is_empty() || !output.tap_key_origins.is_empty()
+        })
         .map(|(index, _)| index);
     let (Some(index), None) = (change.next(), change.next()) else {
         return Err(format!("{input}: expected exactly one change output"));
