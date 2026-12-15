@@ -14,7 +14,7 @@ use bitcoin::{Psbt, TxOut, psbt};
 use crate::analysis::{Output, OutputKind};
 use crate::finding::{Findings, Violation};
 use crate::inputs::VerifiedInputs;
-use crate::wallet::{Branch, Claim, Wallet};
+use crate::wallet::{Branch, Claim, OurKey, Wallet};
 
 /// The verified inputs and the classified outputs. Only this stage builds
 /// it, from the inputs stage's result.
@@ -53,7 +53,9 @@ pub(crate) fn verify_outputs<C: Verification>(
 
 /// Proves whose an output is.
 ///
-/// Every key source naming this wallet under its origin is checked. If any is
+/// Every key source naming this wallet under its origin is checked, from
+/// `bip32_derivation` and from `tap_key_origins` without leaf hashes (the
+/// wallet has no script tree). If any is
 /// false, the PSBT is lying about the wallet: [`Violation::FakeChange`], and
 /// the output is a `Spend`. Otherwise a genuine source makes it `Change` or
 /// `SelfTransfer`. Sources about other wallets, even of the same seed, prove
@@ -68,15 +70,20 @@ fn classify<C: Verification>(
     secp: &Secp256k1<C>,
     findings: &mut Findings,
 ) -> OutputKind {
+    let ecdsa = (output.bip32_derivation.iter())
+        .map(|(key, source)| wallet.check(secp, key, source, &txout.script_pubkey));
+    let taproot = (output.tap_key_origins.iter())
+        .filter(|(_, (leaves, _))| leaves.is_empty())
+        .map(|(key, (_, source))| wallet.check_x_only(secp, key, source, &txout.script_pubkey));
     let mut kind = OutputKind::Spend;
-    for (key, source) in &output.bip32_derivation {
-        match wallet.check(secp, key, source, &txout.script_pubkey) {
+    for claim in ecdsa.chain(taproot) {
+        match claim {
             Claim::Unrelated => {}
             Claim::False => {
                 findings.violation(Violation::FakeChange { output: index });
                 return OutputKind::Spend;
             }
-            Claim::Genuine { branch, index } => {
+            Claim::Genuine(OurKey { branch, index, .. }) => {
                 kind = match branch {
                     Branch::Change => OutputKind::Change { index },
                     Branch::Receive => OutputKind::SelfTransfer { index },
@@ -96,7 +103,8 @@ mod tests {
     use super::*;
     use crate::inputs::{parse, verify_inputs};
     use crate::testing::{
-        Key, claim, claim_output, our_key, previous_tx, psbt_paying, their_key, wallet,
+        Key, claim, claim_output, claim_tap, claim_tap_output, our_key, p2tr, previous_tx,
+        psbt_paying, their_key, tr_wallet, wallet,
     };
 
     /// A PSBT with one proven input of ours paying 1,000 sats to each script.
@@ -277,5 +285,55 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A PSBT with one proven P2TR input of the Taproot wallet paying 1,000
+    /// sats to each script, run through both stages against that wallet.
+    fn run_taproot(
+        scripts: &[&bitcoin::ScriptBuf],
+        claims: &[(usize, Key)],
+    ) -> (Vec<Output>, Findings) {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&p2tr(&key), 50_000, 1);
+        let outputs = scripts
+            .iter()
+            .map(|script| (*script, 1_000))
+            .collect::<Vec<_>>();
+        let mut psbt = psbt_paying(&[&prev], &outputs);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim_tap(&mut psbt, 0, &key);
+        for (index, key) in claims {
+            claim_tap_output(&mut psbt, *index, key);
+        }
+
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let wallet = tr_wallet();
+        let secp = Secp256k1::verification_only();
+        let mut findings = Findings::default();
+        let inputs = verify_inputs(&psbt, &wallet, &secp, &mut findings).expect("inputs are known");
+        let verified = verify_outputs(inputs, &psbt, &wallet, &secp, &mut findings);
+        (verified.outputs, findings)
+    }
+
+    #[test]
+    fn taproot_change_is_proven_from_tap_key_origins() {
+        let change = our_key(1, 4);
+        let payee = their_key(0, 0).script;
+        let (outputs, findings) = run_taproot(&[&payee, &p2tr(&change)], &[(1, change)]);
+        assert_eq!(
+            kinds(&outputs),
+            [OutputKind::Spend, OutputKind::Change { index: 4 }]
+        );
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn fake_taproot_change_is_refused() {
+        // Our change source, on an output paying another wallet's P2TR key.
+        let change = our_key(1, 4);
+        let theirs = p2tr(&their_key(1, 4));
+        let (outputs, findings) = run_taproot(&[&theirs], &[(0, change)]);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
+        assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
     }
 }

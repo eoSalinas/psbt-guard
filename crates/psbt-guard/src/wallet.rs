@@ -162,12 +162,36 @@ impl Wallet {
     /// A source naming this wallet's fingerprint under its origin is a claim
     /// the wallet can prove or refute: the rest of the path must be
     /// `<0 or 1>/<unhardened index>`, it must derive `key`, and `script` must
-    /// be the wallet's script for `key`. Any other source is about another wallet, possibly of the
-    /// same seed, and proves nothing either way.
+    /// be the wallet's script for `key`. Any other source is about another
+    /// wallet, possibly of the same seed, and proves nothing either way.
     pub(crate) fn check<C: Verification>(
         &self,
         secp: &Secp256k1<C>,
         key: &secp256k1::PublicKey,
+        source: &KeySource,
+        script: &Script,
+    ) -> Claim {
+        self.check_with(secp, |derived| derived == key, source, script)
+    }
+
+    /// [`check`](Wallet::check) for the x-only key of a Taproot key source
+    /// (`PSBT_IN_TAP_BIP32_DERIVATION`, `PSBT_OUT_TAP_BIP32_DERIVATION`):
+    /// the derived key must have `key` as its x coordinate.
+    pub(crate) fn check_x_only<C: Verification>(
+        &self,
+        secp: &Secp256k1<C>,
+        key: &XOnlyPublicKey,
+        source: &KeySource,
+        script: &Script,
+    ) -> Claim {
+        let matches = |derived: &secp256k1::PublicKey| XOnlyPublicKey::from(*derived) == *key;
+        self.check_with(secp, matches, source, script)
+    }
+
+    fn check_with<C: Verification>(
+        &self,
+        secp: &Secp256k1<C>,
+        matches: impl Fn(&secp256k1::PublicKey) -> bool,
         (fingerprint, path): &KeySource,
         script: &Script,
     ) -> Claim {
@@ -193,10 +217,14 @@ impl Wallet {
             return Claim::False;
         };
         let derived = derived.to_pub();
-        if derived.0 != *key || *script != self.script_pubkey(secp, derived) {
+        if !matches(&derived.0) || *script != self.script_pubkey(secp, derived) {
             return Claim::False;
         }
-        Claim::Genuine { branch, index }
+        Claim::Genuine(OurKey {
+            key: derived.0,
+            branch,
+            index,
+        })
     }
 }
 
@@ -207,12 +235,7 @@ pub(crate) enum Claim {
     /// claim about this wallet.
     Unrelated,
     /// The wallet derives the key at that path, and the script pays it.
-    Genuine {
-        /// The branch the path is on.
-        branch: Branch,
-        /// The address index.
-        index: u32,
-    },
+    Genuine(OurKey),
     /// A claim about this wallet that its keys prove false.
     False,
 }
@@ -426,10 +449,11 @@ mod tests {
         let wallet = crate::testing::tr_wallet();
         assert_eq!(
             wallet.check(&secp, &key.public_key, &key.source, &p2tr(&key)),
-            Claim::Genuine {
+            Claim::Genuine(OurKey {
+                key: key.public_key,
                 branch: Branch::Change,
                 index: 4
-            }
+            })
         );
         // Our key, but the P2WPKH script a `wpkh` wallet would use.
         assert_eq!(

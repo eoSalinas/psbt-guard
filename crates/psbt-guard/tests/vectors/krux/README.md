@@ -41,6 +41,7 @@ inside the test, so the bytes carry none. Cases 22 to 25 are Krux's
 | 21 `op-return-zero-value` | `test_init_fails_with_op_return_output` | nothing (Krux refuses any `OP_RETURN`) |
 | 22 `sighash-all` | `test_check_sighash_allows_default_and_all` | nothing |
 | 23–25 `sighash-*` | `test_check_sighash_rejects_*` | `NonStandardSighash { input: 0, .. }` |
+| 39–40 `p2tr-*` | `test_outputs_singlesig_forged_ownership` | `FakeChange`, with the `tr` wallet |
 
 Ignored until the crate supports them:
 
@@ -49,7 +50,7 @@ Ignored until the crate supports them:
 | 26–31 `*-beyond-index-window`, `*-at-huge-index*` | `test_distant_own_index_is_flagged` | `ChangeIndexBeyondWindow`, 0.0.5 |
 | 32 `op-return-with-value` | `test_init_fails_with_op_return_output` | [#37](https://github.com/eoSalinas/psbt-guard/issues/37), 0.0.5 |
 | 33–34 `*-psbt-v2` | `test_rejects_psbt_without_inputs` (version 2) | [#31](https://github.com/eoSalinas/psbt-guard/issues/31), 0.1.0 |
-| 35–40 `p2sh-p2wpkh-*`, `p2pkh-*`, `p2tr-*` | `test_outputs_singlesig_forged_ownership` | other wallet types, 0.0.4 |
+| 35–38 `p2sh-p2wpkh-*`, `p2pkh-*` | `test_outputs_singlesig_forged_ownership` | other wallet types, 0.0.4 |
 
 ## Where we differ from Krux
 
