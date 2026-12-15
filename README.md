@@ -7,15 +7,15 @@ A `no_std` Rust library with no I/O, so every signer can share the same checks i
 A signer signs transactions built by a computer it can't trust. That computer can mark an attacker's output as your change, or lie about input amounts to hide the fee. `psbt-guard` takes the PSBT and your wallet, works out what the transaction really does, and only signs what it has verified.
 
 ```text
-Wallet::new(descriptor, network) ─▶ Wallet
-analyze(psbt bytes, &Wallet)     ─▶ Analysis { summary, violations, concerns }
-analysis.approve(&acks)          ─▶ ApprovedPsbt, or Blocked with the findings
-sign(ApprovedPsbt, &root key)    ─▶ the PSBT with your signatures
+Wallet::new(descriptor, network)        ─▶ Wallet
+analyze(psbt bytes, &Wallet)            ─▶ Analysis { summary, violations, concerns }
+analysis.approve(&acks)                 ─▶ ApprovedPsbt, or Blocked with the findings
+sign(ApprovedPsbt, &root key, aux_rand) ─▶ the PSBT with your signatures
 ```
 
 Why it exists and how it works: [docs/design.md](docs/design.md).
 
-> **Status:** early: single-sig P2WPKH on test networks. The API may change in any `0.0.x` release.
+> **Status:** early: single-sig P2WPKH and Taproot key-path on test networks. The API may change in any `0.0.x` release.
 
 ## Try it
 

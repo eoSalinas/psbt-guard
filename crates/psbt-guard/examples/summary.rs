@@ -146,7 +146,10 @@ fn main() -> ExitCode {
         println!("Not signed.");
         return ExitCode::SUCCESS;
     };
-    match sign(approved, &master) {
+    // Fresh BIP340 auxiliary randomness for Taproot signatures; the crate
+    // has none of its own.
+    let aux_rand = psbt_guard::bitcoin::secp256k1::rand::random();
+    match sign(approved, &master, aux_rand) {
         Ok(signed) => {
             println!();
             println!("Signed PSBT");
