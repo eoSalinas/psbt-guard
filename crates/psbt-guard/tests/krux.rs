@@ -187,41 +187,46 @@ fn version_2_psbts_with_no_inputs_are_refused() {
     }
 }
 
-#[test]
-#[ignore = "other single-sig wallet types (0.0.4)"]
-fn forged_change_in_other_wallet_types_is_refused() {
-    let wallets = [
-        (
-            "sh(wpkh([73c5da0a/49h/1h/0h]tpubDD7tXK8KeQ3YY83yWq755fHY2JW8Ha8Q765tknUM5rSvjPcGWfUppDFMpQ1ScziKfW3ZNtZvAD7M3u7bSs7HofjTD3KP3YxPK7X6hwV8Rk2/<0;1>/*))",
-            [
-                "35-p2sh-p2wpkh-forged-change-keeps-our-key.psbt",
-                "36-p2sh-p2wpkh-forged-change-lists-other-key.psbt",
-            ],
-        ),
-        (
-            "pkh([73c5da0a/44h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/<0;1>/*)",
-            [
-                "37-p2pkh-forged-change-keeps-our-key.psbt",
-                "38-p2pkh-forged-change-lists-other-key.psbt",
-            ],
-        ),
-    ];
-    for (descriptor, files) in wallets {
-        for file in files {
-            let analysis = analyze_case(file, descriptor);
-            let violations = analysis.violations();
-            assert!(
-                !violations.contains(&Violation::MixedInputPolicies),
-                "{file}"
-            );
-            assert!(
-                violations
-                    .iter()
-                    .any(|v| matches!(v, Violation::FakeChange { .. })),
-                "{file}"
-            );
-        }
+/// Each case's forged change is refused, and its inputs are the wallet's.
+fn assert_forged_change_refused(descriptor: &str, files: [&str; 2]) {
+    for file in files {
+        let analysis = analyze_case(file, descriptor);
+        let violations = analysis.violations();
+        assert!(
+            !violations.contains(&Violation::MixedInputPolicies),
+            "{file}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| matches!(v, Violation::FakeChange { .. })),
+            "{file}"
+        );
     }
+}
+
+#[test]
+#[ignore = "P2SH-P2WPKH wallets: #91 (0.0.6)"]
+fn forged_nested_segwit_change_is_refused() {
+    assert_forged_change_refused(
+        "sh(wpkh([73c5da0a/49h/1h/0h]tpubDD7tXK8KeQ3YY83yWq755fHY2JW8Ha8Q765tknUM5rSvjPcGWfUppDFMpQ1ScziKfW3ZNtZvAD7M3u7bSs7HofjTD3KP3YxPK7X6hwV8Rk2/<0;1>/*))",
+        [
+            "35-p2sh-p2wpkh-forged-change-keeps-our-key.psbt",
+            "36-p2sh-p2wpkh-forged-change-lists-other-key.psbt",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "P2PKH wallets: #92"]
+fn forged_legacy_change_is_refused() {
+    assert_forged_change_refused(
+        "pkh([73c5da0a/44h/1h/0h]tpubDC5FSnBiZDMmhiuCmWAYsLwgLYrrT9rAqvTySfuCCrgsWz8wxMXUS9Tb9iVMvcRbvFcAHGkMD5Kx8koh4GquNGNTfohfk7pgjhaPCdXpoba/<0;1>/*)",
+        [
+            "37-p2pkh-forged-change-keeps-our-key.psbt",
+            "38-p2pkh-forged-change-lists-other-key.psbt",
+        ],
+    );
 }
 
 /// The Krux test wallet as Taproot key-path (BIP86).
