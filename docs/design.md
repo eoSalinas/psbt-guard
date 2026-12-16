@@ -56,7 +56,7 @@ pub enum Concern {
     UnverifiedInputAmounts,                                        // two or more input amounts can't be proven (BIP143)
     NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
     DerivationPathMismatch { input: usize },                       // our key, at an unexpected path
-    HighFee { fee_sat: u64, rate_sat_vb: u64, basis: FeeBasis },   // above the Policy's limits
+    HighFee { fee: Amount, rate_sat_vb: u64, basis: FeeBasis },    // above the Policy's limits; basis: amount sent, or inputs if nothing leaves
     ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, but a coordinator may never find it
 }
 
@@ -101,8 +101,9 @@ pub struct Policy {
     pub unverified_input_amounts: Severity,
     pub nonstandard_sighash: Severity,
     pub path_mismatch: Severity,
-    pub max_fee_rate_sat_vb: u64,
-    pub max_fee_percent: u8,
+    pub high_fee: Severity,
+    pub max_fee_rate_sat_vb: Option<u64>,  // None: no limit
+    pub max_fee_percent: Option<u8>,
 }
 
 impl Policy {

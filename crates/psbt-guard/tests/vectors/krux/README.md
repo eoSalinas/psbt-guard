@@ -28,13 +28,13 @@ inside the test, so the bytes carry none. Cases 22 to 25 are Krux's
 |---|---|---|
 | 01–05 `forged-change-*` | `test_outputs_singlesig_forged_ownership` (P2WPKH variants) | `FakeChange { output: 0 }` |
 | 06 `fabricated-non-witness-utxo` | `test_rejects_fabricated_non_witness_utxo` | `InconsistentInput { input: 0 }` |
-| 07 `witness-utxo-contradicting-previous-tx` | `test_rejects_witness_utxo_contradicting_previous_tx` | `InconsistentInput { input: 0 }` |
+| 07 `witness-utxo-contradicting-previous-tx` | `test_rejects_witness_utxo_contradicting_previous_tx` | `InconsistentInput { input: 0 }`, and `HighFee`: the input's 10 BTC would be fee |
 | 08 `outputs-exceed-inputs` | `test_rejects_outputs_exceeding_inputs` | `OutputsExceedInputs` |
 | 09–10 `no-inputs-*` | `test_rejects_psbt_without_inputs` (version 0) | `NoInputs` |
 | 11 `two-unproven-amounts` | `test_warns_when_amounts_are_unverifiable` | `UnverifiedInputAmounts` |
-| 12–14 `unproven-amounts-*` | `test_segwit_input_amounts_are_verified` (an expected failure in Krux) | `UnverifiedInputAmounts` |
+| 12–14 `unproven-amounts-*` | `test_segwit_input_amounts_are_verified` (an expected failure in Krux) | `UnverifiedInputAmounts`; 12 also `HighFee`, the lie showing as a 1 BTC fee |
 | 15 `two-inputs-with-previous-txs` | `test_no_warning_with_previous_transactions` | nothing |
-| 16 `single-unproven-input` | `test_no_warning_for_single_input` | nothing |
+| 16 `single-unproven-input` | `test_no_warning_for_single_input` | `HighFee`: an 11% fee, above the strict policy's 10% |
 | 17 `zero-fee` | `test_accepts_zero_fee` | nothing |
 | 18 `legacy-input-without-previous-tx` | `test_rejects_legacy_input_without_previous_tx` | `MixedInputPolicies` (a P2PKH input isn't this wallet's) |
 | 19–20 `*-at-index-window` | `test_distant_own_index_is_flagged` (index 1000, not flagged) | nothing; change and self-transfer at index 1000 |
