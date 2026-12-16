@@ -53,9 +53,8 @@ pub enum Violation {
 
 /// Severity comes from the Policy.
 pub enum Concern {
-    UnverifiedInputAmounts,                                        // two or more input amounts can't be proven (BIP143)
+    UnverifiedInputAmounts,                                        // amounts the signatures don't protect can't be proven (BIP143)
     NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
-    DerivationPathMismatch { input: usize },                       // our key, at an unexpected path
     HighFee { fee: Amount, rate_sat_vb: u64, basis: FeeBasis },    // above the Policy's limits; basis: amount sent, or inputs if nothing leaves
     ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, too far above the inputs' indexes for a coordinator to find
 }
@@ -86,6 +85,7 @@ pub struct Summary {
 - **`Violation` vs `Concern`.** If everything were configurable, a misconfigured signer could accept anything. A `Violation` cannot be downgraded because there is no field to do it: the compiler protects, not discipline.
 - **What makes a `Violation`.** No context makes accepting it reasonable: the transaction is invalid, the PSBT claims something about our wallet that the crate proves false, or what is needed to analyse it is missing. Anything where a reasonable signer could decide differently is a `Concern`.
 - **An `Analysis` can't be forged.** Its fields are private and only `analyze()` builds one, because approving an `Analysis` will be what unlocks signing. A hand-built `Analysis` with no violations would bypass the whole check.
+- **No path mismatch.** Signers like Krux check that an input's derivation path matches the wallet's. Here a path isn't compared, it is proven: an input is ours only when deriving its key source from the wallet produces its script. A source under the wallet's origin that doesn't is `FalseInputClaim`; one outside it (another account) proves nothing, so the input isn't ours and the PSBT is refused with `MixedInputPolicies`. No case is left where the key is ours and the path unexpected, so there is no `DerivationPathMismatch` concern. Change at an index a wallet won't scan is `ChangeIndexBeyondWindow`.
 - **A summary is complete or absent.** When the PSBT doesn't parse or an input's amount is unknown (no UTXO, or only one that contradicts the input), there is no summary: an empty or partial one would understate what the transaction does. Violations about outputs are still reported.
 - **Separate from the start.** Merging or splitting these later would break the API, so `0.0.2` already returned `Analysis`, even though severities were fixed until `Policy` arrived in `0.0.5`.
 
@@ -100,7 +100,6 @@ Every mature signer converged on severities, each in its own way (Krux: exceptio
 pub struct Policy {
     pub unverified_input_amounts: Severity,
     pub nonstandard_sighash: Severity,
-    pub path_mismatch: Severity,
     pub high_fee: Severity,
     pub max_fee_rate_sat_vb: Option<u64>,  // None: no limit
     pub max_fee_percent: Option<u8>,
