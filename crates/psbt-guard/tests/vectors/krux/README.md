@@ -40,7 +40,7 @@ inside the test, so the bytes carry none. Cases 22 to 25 are Krux's
 | 19–20 `*-at-index-window` | `test_distant_own_index_is_flagged` (index 1000, not flagged) | nothing; change and self-transfer at index 1000 |
 | 21 `op-return-zero-value` | `test_init_fails_with_op_return_output` | nothing (Krux refuses any `OP_RETURN`) |
 | 22 `sighash-all` | `test_check_sighash_allows_default_and_all` | nothing |
-| 23–25 `sighash-*` | `test_check_sighash_rejects_*` | `NonStandardSighash { input: 0, .. }` |
+| 23–25 `sighash-*` | `test_check_sighash_rejects_*` | `NonStandardSighash { input: 0, .. }`, and `UnverifiedInputAmounts`: without `SIGHASH_ALL`, a single input's amount needs the previous transaction |
 | 39–40 `p2tr-*` | `test_outputs_singlesig_forged_ownership` | `FakeChange`, with the `tr` wallet |
 
 Ignored until the crate supports them:

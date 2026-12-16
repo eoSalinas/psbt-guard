@@ -234,7 +234,7 @@ fn describe_violation(violation: &Violation) -> String {
 fn describe_concern(concern: &Concern) -> String {
     match concern {
         Concern::UnverifiedInputAmounts => {
-            "Two or more input amounts can't be proven: the real fee could be far higher.".into()
+            "Input amounts can't be proven: the real fee could be far higher.".into()
         }
         Concern::NonStandardSighash { input, sighash } => format!(
             "Input #{input} asks for sighash {sighash:#x}: its signature could be reused in a transaction you never saw."

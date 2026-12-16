@@ -265,11 +265,12 @@ pub enum AmountCheck {
     ///   scripts of all inputs (BIP341), so a false amount in any input
     ///   makes every signature invalid, and `witness_utxo` is enough.
     ///
-    ///   The last two cases rely on `SIGHASH_ALL` (or, for Taproot,
-    ///   `SIGHASH_DEFAULT`): a signature that commits to less of the
-    ///   transaction (`NONE`, `SINGLE`, `ANYONECANPAY`) can be reused in a
-    ///   transaction the user never saw. [`analyze`](crate::analyze) refuses
-    ///   any other request.
+    ///   The last two cases rely on every input asking for `SIGHASH_ALL`
+    ///   (or, for Taproot, `SIGHASH_DEFAULT`): with `ANYONECANPAY` a
+    ///   signature commits to its own input's amount only, and with `NONE`
+    ///   or `SINGLE` it doesn't commit to every output. When any input asks
+    ///   for another type ([`Concern::NonStandardSighash`]), only the first
+    ///   case proves an amount.
     ///
     /// A fee is `Verified` when every input amount is.
     Verified(Amount),

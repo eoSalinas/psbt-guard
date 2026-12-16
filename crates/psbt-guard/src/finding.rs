@@ -99,8 +99,13 @@ pub enum Concern {
     /// amount. Many coordinators don't send it, so some signers warn instead
     /// of refusing.
     ///
-    /// Never raised for a Taproot wallet: a Taproot signature commits to
-    /// every input's amount (BIP341), so the attack doesn't work there.
+    /// Not raised for a Taproot wallet: a Taproot signature commits to every
+    /// input's amount (BIP341), so the attack doesn't work there.
+    ///
+    /// Both exceptions need every signature to commit to the whole
+    /// transaction: when an input asks for a [non-standard
+    /// sighash](Concern::NonStandardSighash), one unproven amount is enough
+    /// to raise it, for either wallet type.
     ///
     /// Severity: [`Policy::unverified_input_amounts`](crate::Policy::unverified_input_amounts).
     UnverifiedInputAmounts,
@@ -114,6 +119,12 @@ pub enum Concern {
     /// `SIGHASH_ALL`. For a Taproot wallet `SIGHASH_DEFAULT` commits to the
     /// same data as `SIGHASH_ALL` (BIP341), so it is accepted there; for a
     /// segwit v0 wallet it exists only for Taproot and stays refused.
+    ///
+    /// A policy that lets it through has [`sign`](crate::sign) sign with the
+    /// type the input asks for, as BIP174 requires, and the amounts it
+    /// leaves unproven raise [`Concern::UnverifiedInputAmounts`]. A type
+    /// that isn't defined for the wallet's signatures, like
+    /// `SIGHASH_DEFAULT` for segwit v0, still can't be signed.
     ///
     /// Severity: [`Policy::nonstandard_sighash`](crate::Policy::nonstandard_sighash).
     NonStandardSighash {
