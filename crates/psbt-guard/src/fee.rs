@@ -65,6 +65,7 @@ mod tests {
     use bitcoin::{Psbt, ScriptBuf, Transaction};
 
     use super::*;
+    use crate::Policy;
     use crate::analysis::{Analysis, OutputKind};
     use crate::finding::{Concern, Severity};
     use crate::testing::{
@@ -100,7 +101,7 @@ mod tests {
     }
 
     fn analyze(psbt: &Psbt) -> Analysis {
-        crate::analyze(&psbt.serialize(), &wallet())
+        crate::analyze(&psbt.serialize(), &wallet(), &Policy::strict())
     }
 
     #[test]
@@ -233,7 +234,7 @@ mod tests {
         let mut no_utxo = psbt(&[50_000], true, &[(&their_key(0, 0).script, 49_000)]);
         no_utxo.inputs[0].non_witness_utxo = None;
 
-        let malformed = crate::analyze(b"not a psbt", &wallet());
+        let malformed = crate::analyze(b"not a psbt", &wallet(), &Policy::strict());
         assert_eq!(malformed.violations(), [Violation::Malformed]);
         assert!(malformed.summary().is_none());
 

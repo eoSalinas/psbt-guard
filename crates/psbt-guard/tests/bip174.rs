@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use psbt_guard::bitcoin::Network;
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
-use psbt_guard::{Analysis, Violation, Wallet, analyze};
+use psbt_guard::{Analysis, Policy, Violation, Wallet, analyze};
 
 /// Every vector in a group, by file name, analysed against the regtest wallet.
 /// None of them belongs to it: the vectors test parsing, not the wallet.
@@ -30,7 +30,7 @@ fn analyze_group(group: &str, expected: usize) -> Vec<(String, Analysis)> {
                 .decode(fs::read_to_string(&path).unwrap().trim())
                 .unwrap();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            (name, analyze(&psbt, &wallet))
+            (name, analyze(&psbt, &wallet, &Policy::strict()))
         })
         .collect()
 }

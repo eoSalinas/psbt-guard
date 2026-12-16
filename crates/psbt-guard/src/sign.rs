@@ -270,6 +270,7 @@ mod tests {
     use bitcoin::NetworkKind;
 
     use super::*;
+    use crate::Policy;
     use crate::testing::{
         claim, our_key, our_master, previous_tx, psbt_spending, their_master, wallet,
     };
@@ -290,7 +291,7 @@ mod tests {
         psbt.inputs[1].witness_utxo = Some(prevs[1].output[0].clone());
         claim(&mut psbt, 0, &receive);
         claim(&mut psbt, 1, &change);
-        crate::analyze(&psbt.serialize(), &wallet())
+        crate::analyze(&psbt.serialize(), &wallet(), &Policy::strict())
             .approve(&[])
             .unwrap()
     }
@@ -432,7 +433,7 @@ mod tests {
             psbt.inputs[index].sighash_type = sighash.map(Into::into);
             claim_tap(&mut psbt, index, key);
         }
-        crate::analyze(&psbt.serialize(), &tr_wallet())
+        crate::analyze(&psbt.serialize(), &tr_wallet(), &Policy::strict())
             .approve(&[])
             .unwrap()
     }

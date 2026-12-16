@@ -37,7 +37,9 @@ use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
 use psbt_guard::bitcoin::bip32::Xpriv;
 use psbt_guard::bitcoin::{Address, Amount, Network, Script};
-use psbt_guard::{AmountCheck, Concern, OutputKind, Severity, Violation, Wallet, analyze, sign};
+use psbt_guard::{
+    AmountCheck, Concern, OutputKind, Policy, Severity, Violation, Wallet, analyze, sign,
+};
 
 /// The network the example runs on: the crate supports test networks only.
 const NETWORK: Network = Network::Regtest;
@@ -77,7 +79,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let analysis = analyze(&psbt, &wallet);
+    let analysis = analyze(&psbt, &wallet, &Policy::strict());
 
     if let Some(summary) = analysis.summary() {
         println!("Inputs");
