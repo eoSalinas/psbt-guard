@@ -2,6 +2,8 @@
 //!
 //! Findings are data, never strings: the signer's UI translates them.
 
+use crate::policy::Policy;
+
 /// A problem that always refuses the PSBT.
 ///
 /// A finding is a `Violation` when no context makes accepting it reasonable:
@@ -80,8 +82,8 @@ pub enum Violation {
 
 /// A problem whose handling depends on the signer's context.
 ///
-/// Each `Concern` comes with a [`Severity`]. Until `Policy` arrives, the
-/// severities are fixed to those of the strictest policy.
+/// Each `Concern` comes with the [`Severity`] the [`Policy`](crate::Policy)
+/// gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Concern {
@@ -100,7 +102,7 @@ pub enum Concern {
     /// Never raised for a Taproot wallet: a Taproot signature commits to
     /// every input's amount (BIP341), so the attack doesn't work there.
     ///
-    /// Severity: [`Severity::Refuse`].
+    /// Severity: [`Policy::unverified_input_amounts`](crate::Policy::unverified_input_amounts).
     UnverifiedInputAmounts,
     /// An input asks to be signed with a sighash type other than
     /// `SIGHASH_ALL` (or, for a non-Taproot wallet, `SIGHASH_DEFAULT`).
@@ -113,7 +115,7 @@ pub enum Concern {
     /// same data as `SIGHASH_ALL` (BIP341), so it is accepted there; for a
     /// segwit v0 wallet it exists only for Taproot and stays refused.
     ///
-    /// Severity: [`Severity::Refuse`].
+    /// Severity: [`Policy::nonstandard_sighash`](crate::Policy::nonstandard_sighash).
     NonStandardSighash {
         /// The input asking for it.
         input: usize,
@@ -133,14 +135,23 @@ pub enum Severity {
     Info,
 }
 
-/// The findings collected while the stages run, in the order found.
+/// The findings collected while the stages run, in the order found, each
+/// concern at the severity the policy gives it.
 #[derive(Debug, Default)]
 pub(crate) struct Findings {
+    policy: Policy,
     pub(crate) violations: alloc::vec::Vec<Violation>,
     pub(crate) concerns: alloc::vec::Vec<(Concern, Severity)>,
 }
 
 impl Findings {
+    pub(crate) fn new(policy: Policy) -> Findings {
+        Findings {
+            policy,
+            ..Findings::default()
+        }
+    }
+
     /// Records a violation once: the same finding twice says nothing new.
     pub(crate) fn violation(&mut self, violation: Violation) {
         if !self.violations.contains(&violation) {
@@ -148,9 +159,10 @@ impl Findings {
         }
     }
 
-    /// Records a concern once, at the given severity.
-    pub(crate) fn concern(&mut self, concern: Concern, severity: Severity) {
+    /// Records a concern once, at the severity the policy gives it.
+    pub(crate) fn concern(&mut self, concern: Concern) {
         if !self.concerns.iter().any(|(c, _)| *c == concern) {
+            let severity = self.policy.severity(&concern);
             self.concerns.push((concern, severity));
         }
     }

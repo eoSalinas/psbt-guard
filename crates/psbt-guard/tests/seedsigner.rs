@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use psbt_guard::bitcoin::Network;
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
-use psbt_guard::{Analysis, Concern, Wallet, analyze};
+use psbt_guard::{Analysis, Concern, Policy, Wallet, analyze};
 
 fn vectors() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/seedsigner")
@@ -61,7 +61,7 @@ fn analyze_case(case: &Case) -> Analysis {
     let psbt = STANDARD
         .decode(fs::read_to_string(dir.join(&case.file)).unwrap().trim())
         .unwrap();
-    analyze(&psbt, &wallet)
+    analyze(&psbt, &wallet, &Policy::strict())
 }
 
 fn check(case: &Case) {

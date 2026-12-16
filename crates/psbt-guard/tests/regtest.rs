@@ -5,7 +5,7 @@
 use psbt_guard::bitcoin::Network;
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
-use psbt_guard::{AmountCheck, Analysis, OutputKind, Violation, Wallet, analyze};
+use psbt_guard::{AmountCheck, Analysis, OutputKind, Policy, Violation, Wallet, analyze};
 
 fn read(file: &str) -> String {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/regtest");
@@ -24,7 +24,7 @@ fn analyze_fixture(name: &str) -> Analysis {
     let psbt = STANDARD
         .decode(read(&format!("{name}.psbt")).trim())
         .unwrap();
-    analyze(&psbt, &wallet)
+    analyze(&psbt, &wallet, &Policy::strict())
 }
 
 fn kinds(analysis: &Analysis) -> Vec<OutputKind> {

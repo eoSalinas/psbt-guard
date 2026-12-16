@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use psbt_guard::bitcoin::Network;
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
-use psbt_guard::{Analysis, Concern, OutputKind, Severity, Violation, Wallet, analyze};
+use psbt_guard::{Analysis, Concern, OutputKind, Policy, Severity, Violation, Wallet, analyze};
 
 /// The Krux test wallet as P2WPKH, the wallet type 0.0.2 supports.
 const WPKH: &str = "wpkh([73c5da0a/84h/1h/0h]tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M/<0;1>/*)";
@@ -20,7 +20,7 @@ fn analyze_case(file: &str, descriptor: &str) -> Analysis {
     let text = fs::read_to_string(vectors().join(file)).unwrap();
     let psbt = STANDARD.decode(text.trim()).unwrap();
     let wallet = Wallet::new(descriptor, Network::Regtest).unwrap();
-    analyze(&psbt, &wallet)
+    analyze(&psbt, &wallet, &Policy::strict())
 }
 
 fn concerns(analysis: &Analysis) -> Vec<Concern> {

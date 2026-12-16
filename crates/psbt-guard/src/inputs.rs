@@ -11,7 +11,7 @@ use bitcoin::sighash::{EcdsaSighashType, TapSighashType};
 use bitcoin::{OutPoint, Psbt, ScriptBuf, TxOut, XOnlyPublicKey, psbt};
 
 use crate::analysis::{AmountCheck, Input};
-use crate::finding::{Concern, Findings, Severity, Violation};
+use crate::finding::{Concern, Findings, Violation};
 use crate::wallet::{Claim, OurKey, ScriptType, Wallet};
 
 /// Parses the PSBT bytes. Anything `rust-bitcoin` refuses, including
@@ -127,7 +127,7 @@ pub(crate) fn verify_inputs<C: Verification>(
         findings.violation(Violation::MixedInputPolicies);
     }
     if any_unverified {
-        findings.concern(Concern::UnverifiedInputAmounts, Severity::Refuse);
+        findings.concern(Concern::UnverifiedInputAmounts);
     }
     complete.then_some(VerifiedInputs { inputs, proven })
 }
@@ -148,13 +148,10 @@ fn check_sighash(index: usize, input: &psbt::Input, taproot: bool, findings: &mu
     let standard = sighash == EcdsaSighashType::All.to_u32()
         || (taproot && sighash == TapSighashType::Default as u32);
     if !standard {
-        findings.concern(
-            Concern::NonStandardSighash {
-                input: index,
-                sighash,
-            },
-            Severity::Refuse,
-        );
+        findings.concern(Concern::NonStandardSighash {
+            input: index,
+            sighash,
+        });
     }
 }
 
@@ -260,6 +257,7 @@ mod tests {
     use bitcoin::Amount;
 
     use super::*;
+    use crate::finding::Severity;
     use crate::testing::{
         Key, claim, claim_tap, our_key, p2tr, previous_tx, psbt_paying, psbt_spending, their_key,
         tr_wallet, wallet,

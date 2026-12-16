@@ -283,6 +283,7 @@ mod tests {
     use bitcoin::Psbt;
 
     use super::*;
+    use crate::Policy;
     use crate::testing::{claim, our_key, previous_tx, psbt_spending, their_key, wallet};
 
     /// A PSBT spending one of our coins, with nothing to find.
@@ -295,20 +296,36 @@ mod tests {
         psbt
     }
 
-    /// The analysis of a clean PSBT, with `concerns` raised on top. No
-    /// concern is at `Warn` or `Info` until `Policy` (0.0.5), so the tests
-    /// raise them by hand.
-    fn with_concerns(concerns: &[(Concern, Severity)]) -> Analysis {
-        let mut analysis = crate::analyze(&clean_psbt().serialize(), &wallet());
-        assert!(analysis.violations.is_empty() && analysis.concerns.is_empty());
-        analysis.concerns = concerns.to_vec();
+    /// The analysis, under a policy giving it `severity`, of a PSBT whose
+    /// only finding is `UnverifiedInputAmounts`: two of our inputs with only
+    /// `witness_utxo`.
+    fn with_concern(severity: Severity) -> Analysis {
+        let keys = [our_key(0, 0), our_key(0, 1)];
+        let prevs = [
+            previous_tx(&keys[0].script, 50_000, 1),
+            previous_tx(&keys[1].script, 20_000, 2),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1]]);
+        for (index, (prev, key)) in prevs.iter().zip(&keys).enumerate() {
+            psbt.inputs[index].witness_utxo = Some(prev.output[0].clone());
+            claim(&mut psbt, index, key);
+        }
+        let mut policy = Policy::strict();
+        policy.unverified_input_amounts = severity;
+
+        let analysis = crate::analyze(&psbt.serialize(), &wallet(), &policy);
+        assert!(analysis.violations.is_empty());
+        assert_eq!(
+            analysis.concerns,
+            [(Concern::UnverifiedInputAmounts, severity)]
+        );
         analysis
     }
 
     #[test]
     fn a_clean_analysis_approves_the_psbt_it_analysed() {
         let psbt = clean_psbt();
-        let approved = crate::analyze(&psbt.serialize(), &wallet())
+        let approved = crate::analyze(&psbt.serialize(), &wallet(), &Policy::strict())
             .approve(&[])
             .unwrap();
         let (signed, _, inputs) = approved.into_parts();
@@ -319,7 +336,7 @@ mod tests {
     #[test]
     fn a_warning_needs_its_ack() {
         let concern = Concern::UnverifiedInputAmounts;
-        let analysis = with_concerns(&[(concern.clone(), Severity::Warn)]);
+        let analysis = with_concern(Severity::Warn);
 
         let blocked = analysis.approve(&[]).unwrap_err();
         assert_eq!(blocked.unacknowledged, core::slice::from_ref(&concern));
@@ -331,7 +348,7 @@ mod tests {
     #[test]
     fn a_refusal_cant_be_acknowledged() {
         let concern = Concern::UnverifiedInputAmounts;
-        let blocked = with_concerns(&[(concern.clone(), Severity::Refuse)])
+        let blocked = with_concern(Severity::Refuse)
             .approve(core::slice::from_ref(&concern))
             .unwrap_err();
         assert_eq!(blocked.refused, [concern]);
@@ -339,7 +356,7 @@ mod tests {
 
     #[test]
     fn information_needs_nothing() {
-        let analysis = with_concerns(&[(Concern::UnverifiedInputAmounts, Severity::Info)]);
+        let analysis = with_concern(Severity::Info);
         assert!(analysis.approve(&[]).is_ok());
     }
 
@@ -356,7 +373,7 @@ mod tests {
             claim(&mut psbt, index, key);
         }
 
-        let blocked = crate::analyze(&psbt.serialize(), &wallet())
+        let blocked = crate::analyze(&psbt.serialize(), &wallet(), &Policy::strict())
             .approve(&[])
             .unwrap_err();
         assert_eq!(blocked.violations, [Violation::MixedInputPolicies]);
@@ -364,7 +381,7 @@ mod tests {
 
     #[test]
     fn what_doesnt_parse_is_blocked() {
-        let blocked = crate::analyze(b"not a psbt", &wallet())
+        let blocked = crate::analyze(b"not a psbt", &wallet(), &Policy::strict())
             .approve(&[])
             .unwrap_err();
         assert_eq!(blocked.violations, [Violation::Malformed]);
@@ -378,7 +395,7 @@ mod tests {
         psbt.inputs[0].non_witness_utxo = Some(prev.clone());
         claim(&mut psbt, 0, &key);
 
-        let analysis = crate::analyze(&psbt.serialize(), &wallet());
+        let analysis = crate::analyze(&psbt.serialize(), &wallet(), &Policy::strict());
         let verified = analysis.verified.expect("a complete analysis");
         assert_eq!(verified.psbt, psbt);
         assert_eq!(verified.inputs.len(), 1);
@@ -386,7 +403,7 @@ mod tests {
 
     #[test]
     fn keeps_nothing_without_a_summary() {
-        let analysis = crate::analyze(b"not a psbt", &wallet());
+        let analysis = crate::analyze(b"not a psbt", &wallet(), &Policy::strict());
         assert!(analysis.verified.is_none());
     }
 }

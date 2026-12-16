@@ -8,7 +8,7 @@ A signer signs transactions built by a computer it can't trust. That computer ca
 
 ```text
 Wallet::new(descriptor, network)        ─▶ Wallet
-analyze(psbt bytes, &Wallet)            ─▶ Analysis { summary, violations, concerns }
+analyze(psbt bytes, &Wallet, &Policy)   ─▶ Analysis { summary, violations, concerns }
 analysis.approve(&acks)                 ─▶ ApprovedPsbt, or Blocked with the findings
 sign(ApprovedPsbt, &root key, aux_rand) ─▶ the PSBT with your signatures
 ```
