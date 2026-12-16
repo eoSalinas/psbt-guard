@@ -179,6 +179,20 @@ pub enum Concern {
         /// Its derivation index.
         index: u32,
     },
+    /// An `OP_RETURN` output carries an amount. It pays no one: the amount
+    /// is burned.
+    ///
+    /// An `OP_RETURN` stores data on chain, and with a zero amount, the
+    /// common case, it raises nothing. Signers disagree on the rest: Krux
+    /// refuses any `OP_RETURN`, SeedSigner warns about a burn.
+    ///
+    /// Severity: [`Policy::op_return_burn`](crate::Policy::op_return_burn).
+    OpReturnBurn {
+        /// The output.
+        output: usize,
+        /// The amount burned.
+        amount: Amount,
+    },
 }
 
 /// What a fee is compared to, in [`Concern::HighFee`].

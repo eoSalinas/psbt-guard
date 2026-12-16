@@ -63,8 +63,9 @@ Accepted here, refused by SeedSigner, and staying that way:
   script already proves the key, so the analysis doesn't need it. Without
   it the coordinator can't finalize the transaction, which loses nothing.
 - **A malformed `OP_RETURN`** (45): SeedSigner refuses when it can't parse the
-  payload; here the output is a zero-value spend. See
-  [#37](https://github.com/eoSalinas/psbt-guard/issues/37).
+  payload; here the output is a zero-value spend. The crate doesn't read the
+  payload: only an amount, which would be burned, raises
+  `OpReturnBurn`.
 
 Refused here, accepted by SeedSigner: foreign inputs (coinjoins and other
 collaborative spends), inputs from several accounts of the seed, and hardened

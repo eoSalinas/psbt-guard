@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use bitcoin::secp256k1::{Secp256k1, Verification};
-use bitcoin::{Psbt, TxOut, psbt};
+use bitcoin::{Amount, Psbt, TxOut, psbt};
 
 use crate::analysis::{Output, OutputKind};
 use crate::finding::{Concern, Findings, Violation};
@@ -50,6 +50,12 @@ pub(crate) fn verify_outputs<C: Verification>(
         .enumerate()
         .map(|(index, (txout, output))| {
             let kind = classify(index, txout, output, wallet, secp, findings);
+            if txout.script_pubkey.is_op_return() && txout.value > Amount::ZERO {
+                findings.concern(Concern::OpReturnBurn {
+                    output: index,
+                    amount: txout.value,
+                });
+            }
             if let OutputKind::Change { index: derived }
             | OutputKind::SelfTransfer { index: derived } = kind
                 && derived > last_in_window
@@ -428,6 +434,57 @@ mod tests {
         let (outputs, findings) = run_nested(&[&theirs], &[(0, our_key(1, 4), None)]);
         assert_eq!(kinds(&outputs), [OutputKind::Spend]);
         assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
+    }
+
+    /// `OP_RETURN` with `data`.
+    fn op_return(data: &[u8; 4]) -> bitcoin::ScriptBuf {
+        bitcoin::ScriptBuf::new_op_return(data)
+    }
+
+    #[test]
+    fn an_op_return_with_an_amount_is_a_burn() {
+        let mut psbt = paying(&[&their_key(0, 0).script, &op_return(b"burn")]);
+        psbt.unsigned_tx.output[1].value = Amount::from_sat(2_500);
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend, OutputKind::Spend]);
+        assert_eq!(
+            findings.concerns,
+            [(
+                Concern::OpReturnBurn {
+                    output: 1,
+                    amount: Amount::from_sat(2_500)
+                },
+                Severity::Refuse
+            )]
+        );
+    }
+
+    #[test]
+    fn an_op_return_without_an_amount_raises_nothing() {
+        let mut psbt = paying(&[&their_key(0, 0).script, &op_return(b"data")]);
+        psbt.unsigned_tx.output[1].value = Amount::ZERO;
+
+        let (outputs, findings) = run(&psbt);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend, OutputKind::Spend]);
+        assert!(outputs[1].script_pubkey.is_op_return());
+        assert!(findings.concerns.is_empty());
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn the_burn_severity_comes_from_the_policy() {
+        // The input's 50,000 sats, all burned but a 1,000-sat fee.
+        let mut psbt = paying(&[&op_return(b"burn")]);
+        psbt.unsigned_tx.output[0].value = Amount::from_sat(49_000);
+        let mut policy = Policy::strict();
+        policy.op_return_burn = Severity::Warn;
+
+        let analysis = crate::analyze(&psbt.serialize(), &wallet(), &policy);
+        assert!(matches!(
+            analysis.concerns(),
+            [(Concern::OpReturnBurn { output: 0, .. }, Severity::Warn)]
+        ));
     }
 
     /// Runs both stages under `policy` on a PSBT spending our coin at

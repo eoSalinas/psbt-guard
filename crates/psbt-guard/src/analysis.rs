@@ -233,6 +233,13 @@ pub struct Output {
 #[non_exhaustive]
 pub enum OutputKind {
     /// Leaves the wallet.
+    ///
+    /// An `OP_RETURN` output is a `Spend` too, usually of zero: it stores
+    /// data and pays no one. Tell it apart with
+    /// [`Script::is_op_return`](bitcoin::Script::is_op_return) on its
+    /// `script_pubkey`, to show it as data rather than as a payment. One
+    /// that carries an amount raises
+    /// [`Concern::OpReturnBurn`](crate::Concern::OpReturnBurn).
     Spend,
     /// Comes back to the wallet on the change branch (`/1/*`).
     Change {

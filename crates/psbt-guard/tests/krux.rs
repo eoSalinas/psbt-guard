@@ -213,10 +213,17 @@ fn own_outputs_beyond_the_index_window_are_flagged() {
 }
 
 #[test]
-#[ignore = "OP_RETURN burns: #37 (0.0.5)"]
 fn op_return_burning_funds_is_reported() {
     let analysis = analyze_case("32-op-return-with-value.psbt", WPKH);
-    assert!(!analysis.concerns().is_empty());
+    assert!(analysis.violations().is_empty());
+    assert_eq!(
+        concerns(&analysis),
+        [Concern::OpReturnBurn {
+            output: 2,
+            amount: Amount::from_sat(1_000)
+        }]
+    );
+    assert!(is_refused(&analysis));
 }
 
 #[test]

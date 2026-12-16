@@ -57,6 +57,7 @@ pub enum Concern {
     NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
     HighFee { fee: Amount, rate_sat_vb: u64, basis: FeeBasis },    // above the Policy's limits; basis: amount sent, or inputs if nothing leaves
     ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, too far above the inputs' indexes for a coordinator to find
+    OpReturnBurn { output: usize, amount: Amount },                // an OP_RETURN output carrying an amount, which is burned
 }
 
 pub enum Severity { Refuse, Warn, Info }
@@ -105,6 +106,7 @@ pub struct Policy {
     pub max_fee_percent: Option<u8>,
     pub change_index_beyond_window: Severity,
     pub change_index_window: u32,             // above the inputs' highest index
+    pub op_return_burn: Severity,
 }
 
 impl Policy {
