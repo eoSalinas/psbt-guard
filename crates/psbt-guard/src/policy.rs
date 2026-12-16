@@ -42,6 +42,11 @@ pub struct Policy {
     /// example for a signer that pays small amounts, where a normal fee can
     /// be a large share.
     pub max_fee_percent: Option<u8>,
+    /// The severity of [`Concern::ChangeIndexBeyondWindow`].
+    pub change_index_beyond_window: Severity,
+    /// How far above the inputs' highest index an output of ours may be
+    /// without raising [`Concern::ChangeIndexBeyondWindow`].
+    pub change_index_window: u32,
 }
 
 impl Policy {
@@ -51,6 +56,9 @@ impl Policy {
     /// above 100 sat/vB happens at mempool peaks; a signer that pays such
     /// fees raises the limit. 10% follows Coldcard's default fee limit.
     ///
+    /// The change index window is 1,000, as Krux's, and Bitcoin Core's
+    /// default lookahead.
+    ///
     /// The default, so that any loosening is explicit code an audit can find.
     pub const fn strict() -> Policy {
         Policy {
@@ -59,6 +67,8 @@ impl Policy {
             high_fee: Severity::Refuse,
             max_fee_rate_sat_vb: Some(100),
             max_fee_percent: Some(10),
+            change_index_beyond_window: Severity::Refuse,
+            change_index_window: 1_000,
         }
     }
 
@@ -68,6 +78,7 @@ impl Policy {
             Concern::UnverifiedInputAmounts => self.unverified_input_amounts,
             Concern::NonStandardSighash { .. } => self.nonstandard_sighash,
             Concern::HighFee { .. } => self.high_fee,
+            Concern::ChangeIndexBeyondWindow { .. } => self.change_index_beyond_window,
         }
     }
 }
@@ -93,6 +104,13 @@ mod tests {
         }
     }
 
+    fn beyond_window() -> Concern {
+        Concern::ChangeIndexBeyondWindow {
+            output: 0,
+            index: 5_000,
+        }
+    }
+
     #[test]
     fn strict_refuses_every_concern() {
         let policy = Policy::strict();
@@ -103,6 +121,7 @@ mod tests {
                 sighash: 2,
             },
             high_fee(),
+            beyond_window(),
         ] {
             assert_eq!(policy.severity(&concern), Severity::Refuse, "{concern:?}");
         }
@@ -115,7 +134,7 @@ mod tests {
     /// Each field sets its own concern's severity, and only that one.
     #[test]
     fn each_field_sets_its_concern() {
-        let set: [(Field, Concern); 3] = [
+        let set: [(Field, Concern); 4] = [
             (
                 |policy| &mut policy.unverified_input_amounts,
                 Concern::UnverifiedInputAmounts,
@@ -128,6 +147,10 @@ mod tests {
                 },
             ),
             (|policy| &mut policy.high_fee, high_fee()),
+            (
+                |policy| &mut policy.change_index_beyond_window,
+                beyond_window(),
+            ),
         ];
         for (field, concern) in &set {
             for severity in [Severity::Refuse, Severity::Warn, Severity::Info] {

@@ -254,6 +254,9 @@ fn describe_concern(concern: &Concern) -> String {
                 fee.to_sat()
             )
         }
+        Concern::ChangeIndexBeyondWindow { output, index } => format!(
+            "Output #{output} is yours, at index {index}: far beyond your other addresses, where your wallet may never find it."
+        ),
         _ => format!("Unknown concern: {concern:?}"),
     }
 }

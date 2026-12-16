@@ -41,13 +41,13 @@ inside the test, so the bytes carry none. Cases 22 to 25 are Krux's
 | 21 `op-return-zero-value` | `test_init_fails_with_op_return_output` | nothing (Krux refuses any `OP_RETURN`) |
 | 22 `sighash-all` | `test_check_sighash_allows_default_and_all` | nothing |
 | 23–25 `sighash-*` | `test_check_sighash_rejects_*` | `NonStandardSighash { input: 0, .. }`, and `UnverifiedInputAmounts`: without `SIGHASH_ALL`, a single input's amount needs the previous transaction |
+| 26–31 `*-beyond-index-window`, `*-at-huge-index*` | `test_distant_own_index_is_flagged` | `ChangeIndexBeyondWindow`; `FalseInputClaim` too for the fake input entries |
 | 39–40 `p2tr-*` | `test_outputs_singlesig_forged_ownership` | `FakeChange`, with the `tr` wallet |
 
 Ignored until the crate supports them:
 
 | File | Krux test | Waits for |
 |---|---|---|
-| 26–31 `*-beyond-index-window`, `*-at-huge-index*` | `test_distant_own_index_is_flagged` | `ChangeIndexBeyondWindow`, 0.0.5 |
 | 32 `op-return-with-value` | `test_init_fails_with_op_return_output` | [#37](https://github.com/eoSalinas/psbt-guard/issues/37), 0.0.5 |
 | 33–34 `*-psbt-v2` | `test_rejects_psbt_without_inputs` (version 2) | [#31](https://github.com/eoSalinas/psbt-guard/issues/31), 0.1.0 |
 | 35–38 `p2sh-p2wpkh-*`, `p2pkh-*` | `test_outputs_singlesig_forged_ownership` | other wallet types, 0.0.4 |
@@ -60,5 +60,6 @@ Ignored until the crate supports them:
   proven ones, which Krux still warns about ([#21](https://github.com/eoSalinas/psbt-guard/issues/21)).
 - **`OP_RETURN`:** Krux refuses any; here one that burns nothing is a plain
   output, and one that burns funds will be a `Concern` ([#37](https://github.com/eoSalinas/psbt-guard/issues/37)).
-- **Index window:** Krux flags own outputs more than 1000 indexes above the
-  inputs. The window here is still to be set with `Policy`.
+- **Index window:** none. Like Krux, own outputs more than 1000 indexes
+  above the inputs are flagged (`Policy::change_index_window`), and an input
+  claim that the wallet refutes doesn't widen the window.

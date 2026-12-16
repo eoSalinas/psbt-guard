@@ -12,7 +12,7 @@ use bitcoin::secp256k1::{Secp256k1, Verification};
 use bitcoin::{Psbt, TxOut, psbt};
 
 use crate::analysis::{Output, OutputKind};
-use crate::finding::{Findings, Violation};
+use crate::finding::{Concern, Findings, Violation};
 use crate::inputs::VerifiedInputs;
 use crate::wallet::{Branch, Claim, OurKey, Wallet};
 
@@ -39,12 +39,26 @@ pub(crate) fn verify_outputs<C: Verification>(
     secp: &Secp256k1<C>,
     findings: &mut Findings,
 ) -> VerifiedOutputs {
+    // Past this index, a wallet scanning from the inputs' addresses may
+    // never find an output of ours.
+    let window = findings.policy().change_index_window;
+    let last_in_window = inputs.highest_index().saturating_add(window);
+
     let txouts = psbt.unsigned_tx.output.iter();
     let outputs = txouts
         .zip(&psbt.outputs)
         .enumerate()
         .map(|(index, (txout, output))| {
             let kind = classify(index, txout, output, wallet, secp, findings);
+            if let OutputKind::Change { index: derived }
+            | OutputKind::SelfTransfer { index: derived } = kind
+                && derived > last_in_window
+            {
+                findings.concern(Concern::ChangeIndexBeyondWindow {
+                    output: index,
+                    index: derived,
+                });
+            }
             Output::new(txout.script_pubkey.clone(), txout.value, kind)
         })
         .collect();
@@ -101,6 +115,8 @@ mod tests {
     use bitcoin::Amount;
 
     use super::*;
+    use crate::Policy;
+    use crate::finding::{Concern, Severity};
     use crate::inputs::{parse, verify_inputs};
     use crate::testing::{
         Key, claim, claim_output, claim_tap, claim_tap_output, our_key, p2tr, previous_tx,
@@ -335,5 +351,89 @@ mod tests {
         let (outputs, findings) = run_taproot(&[&theirs], &[(0, change)]);
         assert_eq!(kinds(&outputs), [OutputKind::Spend]);
         assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
+    }
+
+    /// Runs both stages under `policy` on a PSBT spending our coin at
+    /// `(branch, index)` to one output of ours at each key.
+    fn run_window(input: (u32, u32), ours: &[Key], policy: Policy) -> Findings {
+        let key = our_key(input.0, input.1);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let outputs = ours
+            .iter()
+            .map(|key| (&key.script, 1_000))
+            .collect::<Vec<_>>();
+        let mut psbt = psbt_paying(&[&prev], &outputs);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &key);
+        for (index, key) in ours.iter().enumerate() {
+            claim_output(&mut psbt, index, key);
+        }
+
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let wallet = wallet();
+        let secp = Secp256k1::verification_only();
+        let mut findings = Findings::new(policy);
+        let inputs = verify_inputs(&psbt, &wallet, &secp, &mut findings).expect("inputs are known");
+        verify_outputs(inputs, &psbt, &wallet, &secp, &mut findings);
+        findings
+    }
+
+    #[test]
+    fn the_window_starts_from_the_inputs_highest_index() {
+        // The input is on the receive branch at 500: change at 1,500 is in
+        // the window, at 1,501 it isn't, and so is a self-transfer.
+        let findings = run_window(
+            (0, 500),
+            &[our_key(1, 1_500), our_key(1, 1_501), our_key(0, 1_502)],
+            Policy::strict(),
+        );
+        assert!(findings.violations.is_empty());
+        assert_eq!(
+            findings.concerns,
+            [
+                (
+                    Concern::ChangeIndexBeyondWindow {
+                        output: 1,
+                        index: 1_501
+                    },
+                    Severity::Refuse
+                ),
+                (
+                    Concern::ChangeIndexBeyondWindow {
+                        output: 2,
+                        index: 1_502
+                    },
+                    Severity::Refuse
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_window_and_its_severity_come_from_the_policy() {
+        let mut policy = Policy::strict();
+        policy.change_index_window = 10;
+        policy.change_index_beyond_window = Severity::Warn;
+
+        let findings = run_window((0, 0), &[our_key(1, 10), our_key(1, 11)], policy);
+        assert_eq!(
+            findings.concerns,
+            [(
+                Concern::ChangeIndexBeyondWindow {
+                    output: 1,
+                    index: 11
+                },
+                Severity::Warn
+            )]
+        );
+    }
+
+    #[test]
+    fn the_window_never_overflows() {
+        let mut policy = Policy::strict();
+        policy.change_index_window = u32::MAX;
+        let highest = (1 << 31) - 1;
+        let findings = run_window((0, highest), &[our_key(1, highest)], policy);
+        assert!(findings.concerns.is_empty());
     }
 }

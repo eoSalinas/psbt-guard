@@ -158,6 +158,27 @@ pub enum Concern {
         /// What the percentage is of.
         basis: FeeBasis,
     },
+    /// An output is ours, but at an index so far above the inputs' that a
+    /// wallet may never find it: more than
+    /// [`Policy::change_index_window`](crate::Policy::change_index_window)
+    /// above the highest index an input spends from.
+    ///
+    /// A wallet scans its addresses a window at a time (the gap limit) from
+    /// the last one used. Change at index 2,000,000,000 is provably ours, so
+    /// nothing looks wrong, yet a coordinator restoring the wallet never
+    /// sees the money. The inputs show which addresses are in use, so the
+    /// window starts from them; the crate has no state of its own.
+    ///
+    /// Raised for [`Change`](crate::OutputKind::Change) and
+    /// [`SelfTransfer`](crate::OutputKind::SelfTransfer) outputs alike.
+    ///
+    /// Severity: [`Policy::change_index_beyond_window`](crate::Policy::change_index_beyond_window).
+    ChangeIndexBeyondWindow {
+        /// The output.
+        output: usize,
+        /// Its derivation index.
+        index: u32,
+    },
 }
 
 /// What a fee is compared to, in [`Concern::HighFee`].
