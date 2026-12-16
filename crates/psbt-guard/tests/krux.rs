@@ -143,10 +143,15 @@ fn non_standard_sighash_is_refused() {
         ("24-sighash-single.psbt", 0x03),
         ("25-sighash-all-anyonecanpay.psbt", 0x81),
     ] {
+        // The cases carry only `witness_utxo`: without `SIGHASH_ALL`, even a
+        // single input's amount needs the previous transaction.
         let analysis = analyze_case(file, WPKH);
         assert_eq!(
             concerns(&analysis),
-            [Concern::NonStandardSighash { input: 0, sighash }],
+            [
+                Concern::NonStandardSighash { input: 0, sighash },
+                Concern::UnverifiedInputAmounts
+            ],
             "{file}"
         );
         assert!(is_refused(&analysis), "{file}");

@@ -114,7 +114,7 @@ Different contexts make different, legitimate choices:
 
 - **High fee:** 300 sat/vB is normal at a mempool peak and a mistake on a quiet day. A hard-coded number is wrong in one of the two.
 - **Unverified input amounts (BIP143):** many coordinators don't send `non_witness_utxo` for segwit inputs. One signer warns, a paranoid one refuses. Both are reasonable.
-- **Non-standard sighash:** refused by default; a signer supporting a collaborative protocol can opt in to `ANYONECANPAY` as a warning.
+- **Non-standard sighash:** refused by default; a signer supporting a collaborative protocol can opt in to `ANYONECANPAY` as a warning. Loosening it never loosens anything else: the amount rules that rely on `SIGHASH_ALL` stop applying, so amounts need the previous transaction again.
 - **Coordinator pre-check:** doesn't sign, so everything is `Info`.
 
 `Policy::strict()` is the default, so loosening requires explicit code that is easy to find in an audit. And because the policy is data, a signer can show or log the active one.

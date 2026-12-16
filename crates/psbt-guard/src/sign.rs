@@ -21,15 +21,21 @@ use crate::wallet::{Branch, ScriptType};
 /// analysis proved it spends, derived here from `master`, never with a
 /// derivation the PSBT claims.
 ///
-/// For a `wpkh` wallet, signatures are ECDSA with `SIGHASH_ALL`, commit to
-/// the input's amount as the analysis established it (BIP143), and use
-/// low-R, deterministic nonces (RFC 6979), as Bitcoin Core does. They are
-/// added to each input's `partial_sigs`.
+/// For a `wpkh` wallet, signatures are ECDSA, commit to the input's amount
+/// as the analysis established it (BIP143), and use low-R, deterministic
+/// nonces (RFC 6979), as Bitcoin Core does. They are added to each input's
+/// `partial_sigs`.
 ///
 /// For a `tr` wallet, signatures are Schnorr (BIP340) key-path spends with
-/// the BIP86 tweaked key, commit to every input's amount and script
-/// (BIP341), and go in each input's `tap_key_sig`. The sighash is
-/// `SIGHASH_DEFAULT`, or `SIGHASH_ALL` if the input asks for it.
+/// the BIP86 tweaked key, commit to the spent outputs as the analysis
+/// established them (BIP341), and go in each input's `tap_key_sig`.
+///
+/// Each input is signed with the sighash type it asks for, as BIP174
+/// requires: by default `SIGHASH_ALL`, or `SIGHASH_DEFAULT` for Taproot.
+/// Any other type was reported as
+/// [`Concern::NonStandardSighash`](crate::Concern::NonStandardSighash), so
+/// it is only signed when the policy let it through and the user approved
+/// it.
 ///
 /// `aux_rand` is the BIP340 auxiliary randomness: pass 32 fresh random
 /// bytes for each call, which protects the key against side channels. The
@@ -69,8 +75,8 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv, aux_rand: [u8; 32]) -> Resul
     }
 
     // BIP174: a signer must not sign with a sighash type other than the one
-    // an input asks for. Only `SIGHASH_ALL`, or for Taproot
-    // `SIGHASH_DEFAULT`, is signed.
+    // an input asks for. One that isn't defined for the wallet's signatures
+    // can't be signed at all.
     let mut sighashes = Vec::new();
     for (index, input) in psbt.inputs.iter().enumerate() {
         let sighash = sighash_type(script_type, input.sighash_type)
@@ -86,7 +92,9 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv, aux_rand: [u8; 32]) -> Resul
         let secret =
             derive(&secp, &account, input).ok_or(SignError::Unsignable { input: index })?;
         let signature = match sighash {
-            Sighash::Ecdsa => sign_ecdsa(&secp, &mut cache, index, input, &secret),
+            Sighash::Ecdsa(sighash) => {
+                sign_ecdsa(&secp, &mut cache, index, input, sighash, &secret)
+            }
             Sighash::Taproot(sighash) => sign_taproot(
                 &secp, &mut cache, index, &spent, sighash, &secret, &aux_rand,
             ),
@@ -108,26 +116,25 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv, aux_rand: [u8; 32]) -> Resul
 /// How an input is signed, once its requested sighash type is accepted.
 #[derive(Debug, Clone, Copy)]
 enum Sighash {
-    /// ECDSA, P2WPKH, `SIGHASH_ALL`.
-    Ecdsa,
+    /// ECDSA, P2WPKH.
+    Ecdsa(EcdsaSighashType),
     /// Schnorr, Taproot key path.
     Taproot(TapSighashType),
 }
 
-/// The sighash an input is signed with, or `None` if it asks for one this
-/// crate doesn't sign.
+/// The sighash an input is signed with: the one it asks for, or the default
+/// when it asks for none. `None` if it asks for one that isn't defined for
+/// the wallet's signatures: `SIGHASH_DEFAULT` exists only for Taproot, and
+/// an undefined value for neither.
 fn sighash_type(script_type: ScriptType, asked: Option<PsbtSighashType>) -> Option<Sighash> {
     match script_type {
-        ScriptType::Wpkh => match asked.map(|asked| asked.ecdsa_hash_ty()) {
-            None | Some(Ok(EcdsaSighashType::All)) => Some(Sighash::Ecdsa),
-            Some(_) => None,
+        ScriptType::Wpkh => match asked {
+            None => Some(Sighash::Ecdsa(EcdsaSighashType::All)),
+            Some(asked) => asked.ecdsa_hash_ty().ok().map(Sighash::Ecdsa),
         },
-        ScriptType::Tr => match asked.map(|asked| asked.taproot_hash_ty()) {
-            None | Some(Ok(TapSighashType::Default)) => {
-                Some(Sighash::Taproot(TapSighashType::Default))
-            }
-            Some(Ok(TapSighashType::All)) => Some(Sighash::Taproot(TapSighashType::All)),
-            Some(_) => None,
+        ScriptType::Tr => match asked {
+            None => Some(Sighash::Taproot(TapSighashType::Default)),
+            Some(asked) => asked.taproot_hash_ty().ok().map(Sighash::Taproot),
         },
     }
 }
@@ -174,6 +181,7 @@ fn sign_ecdsa<C: Signing>(
     cache: &mut SighashCache<&Transaction>,
     index: usize,
     input: &SigningInput,
+    sighash_type: EcdsaSighashType,
     secret: &SecretKey,
 ) -> Option<Signature> {
     let sighash = cache
@@ -181,13 +189,13 @@ fn sign_ecdsa<C: Signing>(
             index,
             &input.spent.script_pubkey,
             input.spent.value,
-            EcdsaSighashType::All,
+            sighash_type,
         )
         .ok()?;
     let message = Message::from_digest(sighash.to_byte_array());
     let signature = ecdsa::Signature {
         signature: secp.sign_ecdsa_low_r(&message, secret),
-        sighash_type: EcdsaSighashType::All,
+        sighash_type,
     };
     Some(Signature::Ecdsa(
         bitcoin::PublicKey::new(input.key.key),
@@ -196,7 +204,7 @@ fn sign_ecdsa<C: Signing>(
 }
 
 /// A BIP86 key-path signature: the key tweaked with no merkle root, over
-/// a sighash that commits to every spent output.
+/// the sighash of `sighash_type`.
 fn sign_taproot<C: Signing + Verification>(
     secp: &Secp256k1<C>,
     cache: &mut SighashCache<&Transaction>,
@@ -233,8 +241,9 @@ pub enum SignError {
         /// The input's index.
         input: usize,
     },
-    /// The input asks for a sighash type this crate doesn't sign with:
-    /// anything but `SIGHASH_ALL`, or for a Taproot wallet `SIGHASH_DEFAULT`.
+    /// The input asks for a sighash type that isn't defined for the wallet's
+    /// signatures: `SIGHASH_DEFAULT` for a `wpkh` wallet, or a value no
+    /// sighash type has.
     UnsupportedSighash {
         /// The input's index.
         input: usize,
@@ -253,10 +262,7 @@ impl fmt::Display for SignError {
             SignError::NotWalletKey => f.write_str("key isn't the wallet's master key"),
             SignError::FinalizedInput { input } => write!(f, "input {input} is already finalized"),
             SignError::UnsupportedSighash { input } => {
-                write!(
-                    f,
-                    "input {input} asks for a sighash type other than ALL or DEFAULT"
-                )
+                write!(f, "input {input} asks for an undefined sighash type")
             }
             SignError::Unsignable { input } => write!(f, "input {input} can't be signed"),
         }
@@ -270,10 +276,10 @@ mod tests {
     use bitcoin::NetworkKind;
 
     use super::*;
-    use crate::Policy;
     use crate::testing::{
         claim, our_key, our_master, previous_tx, psbt_spending, their_master, wallet,
     };
+    use crate::{Policy, Severity};
 
     /// The BIP340 auxiliary randomness; a P2WPKH wallet ignores it.
     const AUX: [u8; 32] = [0; 32];
@@ -342,23 +348,78 @@ mod tests {
         );
     }
 
+    /// A policy that lets non-standard sighash types through, and the
+    /// unproven amounts they bring.
+    fn permissive() -> Policy {
+        let mut policy = Policy::strict();
+        policy.nonstandard_sighash = Severity::Info;
+        policy.unverified_input_amounts = Severity::Info;
+        policy
+    }
+
     #[test]
-    fn a_sighash_other_than_all_signs_nothing() {
-        use bitcoin::psbt::PsbtSighashType;
+    fn signs_with_the_sighash_each_input_asks_for() {
+        use EcdsaSighashType::*;
 
         for asked in [
-            EcdsaSighashType::None,
-            EcdsaSighashType::Single,
-            EcdsaSighashType::AllPlusAnyoneCanPay,
+            All,
+            None,
+            Single,
+            AllPlusAnyoneCanPay,
+            NonePlusAnyoneCanPay,
+            SinglePlusAnyoneCanPay,
         ] {
-            let approved = approved();
-            let (mut psbt, wallet, inputs) = approved.into_parts();
-            psbt.inputs[1].sighash_type = Some(PsbtSighashType::from(asked));
+            let (receive, change) = (our_key(0, 3), our_key(1, 7));
+            let prevs = [
+                previous_tx(&receive.script, 50_000, 1),
+                previous_tx(&change.script, 20_000, 2),
+            ];
+            let mut psbt = psbt_spending(&[&prevs[0], &prevs[1]]);
+            for (index, (prev, key)) in prevs.iter().zip([&receive, &change]).enumerate() {
+                psbt.inputs[index].non_witness_utxo = Some(prev.clone());
+                psbt.inputs[index].sighash_type = Some(asked.into());
+                claim(&mut psbt, index, key);
+            }
+            let approved = crate::analyze(&psbt.serialize(), &wallet(), &permissive())
+                .approve(&[])
+                .unwrap();
+            let (unsigned, _, inputs) = approved.clone().into_parts();
+            let signed = sign(approved, &our_master(), AUX).unwrap();
+
+            let secp = Secp256k1::verification_only();
+            let mut cache = SighashCache::new(&unsigned.unsigned_tx);
+            for (index, input) in inputs.iter().enumerate() {
+                let signature =
+                    signed.inputs[index].partial_sigs[&bitcoin::PublicKey::new(input.key.key)];
+                assert_eq!(signature.sighash_type, asked, "{asked} input {index}");
+                let sighash = cache
+                    .p2wpkh_signature_hash(
+                        index,
+                        &input.spent.script_pubkey,
+                        input.spent.value,
+                        asked,
+                    )
+                    .unwrap();
+                let message = Message::from_digest(sighash.to_byte_array());
+                secp.verify_ecdsa(&message, &signature.signature, &input.key.key)
+                    .unwrap_or_else(|_| panic!("{asked} input {index}"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_undefined_sighash_signs_nothing() {
+        use bitcoin::psbt::PsbtSighashType;
+
+        // `SIGHASH_DEFAULT` exists only for Taproot; 0x84 for nothing.
+        for asked in [0, 0x84] {
+            let (mut psbt, wallet, inputs) = approved().into_parts();
+            psbt.inputs[1].sighash_type = Some(PsbtSighashType::from_u32(asked));
             let approved = ApprovedPsbt::new(psbt, wallet, inputs);
             assert_eq!(
                 sign(approved, &our_master(), AUX),
                 Err(SignError::UnsupportedSighash { input: 1 }),
-                "{asked}"
+                "{asked:#x}"
             );
         }
     }
@@ -418,22 +479,32 @@ mod tests {
 
     /// A Taproot PSBT spending a receive and a change coin of the Taproot
     /// wallet, with only `witness_utxo` (enough for Taproot), both asking
-    /// for `sighash`.
+    /// for `sighash`, paying two outputs so `SIGHASH_SINGLE` has one per
+    /// input. Approved under the strict policy when `sighash` is standard,
+    /// and a permissive one otherwise.
     fn approved_taproot(sighash: Option<TapSighashType>) -> ApprovedPsbt {
-        use crate::testing::{claim_tap, p2tr, tr_wallet};
+        use crate::testing::{claim_tap, p2tr, psbt_paying, their_key, tr_wallet};
 
         let (receive, change) = (our_key(0, 3), our_key(1, 7));
         let prevs = [
             previous_tx(&p2tr(&receive), 50_000, 1),
             previous_tx(&p2tr(&change), 20_000, 2),
         ];
-        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1]]);
+        let payees = [their_key(0, 0).script, their_key(0, 1).script];
+        let mut psbt = psbt_paying(
+            &[&prevs[0], &prevs[1]],
+            &[(&payees[0], 1_000), (&payees[1], 1_000)],
+        );
         for (index, (prev, key)) in prevs.iter().zip([&receive, &change]).enumerate() {
             psbt.inputs[index].witness_utxo = Some(prev.output[0].clone());
             psbt.inputs[index].sighash_type = sighash.map(Into::into);
             claim_tap(&mut psbt, index, key);
         }
-        crate::analyze(&psbt.serialize(), &tr_wallet(), &Policy::strict())
+        let policy = match sighash {
+            Option::None | Some(TapSighashType::Default | TapSighashType::All) => Policy::strict(),
+            Some(_) => permissive(),
+        };
+        crate::analyze(&psbt.serialize(), &tr_wallet(), &policy)
             .approve(&[])
             .unwrap()
     }
@@ -462,11 +533,21 @@ mod tests {
 
     #[test]
     fn taproot_inputs_get_key_path_signatures() {
-        for (asked, signed_with) in [
-            (None, TapSighashType::Default),
-            (Some(TapSighashType::Default), TapSighashType::Default),
-            (Some(TapSighashType::All), TapSighashType::All),
+        use TapSighashType::*;
+
+        let mut cases = [(Option::None, Default)].to_vec();
+        for asked in [
+            Default,
+            All,
+            None,
+            Single,
+            AllPlusAnyoneCanPay,
+            NonePlusAnyoneCanPay,
+            SinglePlusAnyoneCanPay,
         ] {
+            cases.push((Some(asked), asked));
+        }
+        for (asked, signed_with) in cases {
             let approved = approved_taproot(asked);
             let (unsigned, _, inputs) = approved.clone().into_parts();
             let spent: Vec<TxOut> = inputs.iter().map(|input| input.spent.clone()).collect();
@@ -490,23 +571,16 @@ mod tests {
     }
 
     #[test]
-    fn a_taproot_sighash_other_than_default_or_all_signs_nothing() {
-        for asked in [
-            TapSighashType::None,
-            TapSighashType::Single,
-            TapSighashType::AllPlusAnyoneCanPay,
-            TapSighashType::NonePlusAnyoneCanPay,
-            TapSighashType::SinglePlusAnyoneCanPay,
-        ] {
-            let (mut psbt, wallet, inputs) = approved_taproot(None).into_parts();
-            psbt.inputs[1].sighash_type = Some(asked.into());
-            let approved = ApprovedPsbt::new(psbt, wallet, inputs);
-            assert_eq!(
-                sign(approved, &our_master(), AUX),
-                Err(SignError::UnsupportedSighash { input: 1 }),
-                "{asked}"
-            );
-        }
+    fn taproot_sighash_single_without_its_output_signs_nothing() {
+        let (mut psbt, wallet, inputs) = approved_taproot(None).into_parts();
+        psbt.unsigned_tx.output.pop();
+        psbt.outputs.pop();
+        psbt.inputs[1].sighash_type = Some(TapSighashType::Single.into());
+        let approved = ApprovedPsbt::new(psbt, wallet, inputs);
+        assert_eq!(
+            sign(approved, &our_master(), AUX),
+            Err(SignError::Unsignable { input: 1 })
+        );
     }
 
     #[test]

@@ -67,6 +67,7 @@ pub(crate) fn verify_inputs<C: Verification>(
     let mut proven = Vec::new();
     let mut complete = true;
     let mut all_ours = true;
+    let mut all_standard = true;
 
     let txins = psbt
         .unsigned_tx
@@ -74,7 +75,7 @@ pub(crate) fn verify_inputs<C: Verification>(
         .iter()
         .map(|txin| txin.previous_output);
     for (index, (outpoint, input)) in txins.zip(&psbt.inputs).enumerate() {
-        check_sighash(
+        all_standard &= check_sighash(
             index,
             input,
             wallet.script_type() == ScriptType::Tr,
@@ -109,8 +110,19 @@ pub(crate) fn verify_inputs<C: Verification>(
     // A Taproot signature (BIP341) commits to every input's amount and
     // script, so a false amount anywhere makes every signature invalid: no
     // amount needs the previous transaction.
+    //
+    // Both rules hold only if every signature commits to the whole
+    // transaction. With `ANYONECANPAY`, a Taproot signature commits to its
+    // own input's amount only, and with `NONE` or `SINGLE` the summary's
+    // outputs aren't what the signatures commit to. A policy that lets a
+    // non-standard sighash through doesn't make amounts look proven: only
+    // the previous transaction proves them.
     let unproven = spent.iter().filter(|output| !output.proven).count();
-    let any_unverified = unproven >= 2 && wallet.script_type() != ScriptType::Tr;
+    let any_unverified = if all_standard {
+        unproven >= 2 && wallet.script_type() != ScriptType::Tr
+    } else {
+        unproven >= 1
+    };
     let inputs = spent
         .into_iter()
         .map(|output| {
@@ -133,16 +145,22 @@ pub(crate) fn verify_inputs<C: Verification>(
 }
 
 /// Reports an input that asks for any sighash type but `SIGHASH_ALL`, plus
-/// `SIGHASH_DEFAULT` (0) when the wallet's script type is not Taproot.
+/// `SIGHASH_DEFAULT` (0) when the wallet's script type is not Taproot, and
+/// returns whether it asks for a standard one.
 ///
 /// Absent means `SIGHASH_ALL` (BIP174) for ECDSA and `SIGHASH_DEFAULT` for
 /// Taproot (BIP341), both of which commit to the same data. `SIGHASH_DEFAULT`
 /// exists only for Taproot, so it is non-standard for a segwit v0 wallet
 /// even if an input happens to spend a P2TR script. `taproot` is the
 /// wallet's script type, from which the input's sighash rules follow.
-fn check_sighash(index: usize, input: &psbt::Input, taproot: bool, findings: &mut Findings) {
+fn check_sighash(
+    index: usize,
+    input: &psbt::Input,
+    taproot: bool,
+    findings: &mut Findings,
+) -> bool {
     let Some(sighash) = input.sighash_type else {
-        return;
+        return true;
     };
     let sighash = sighash.to_u32();
     let standard = sighash == EcdsaSighashType::All.to_u32()
@@ -153,6 +171,7 @@ fn check_sighash(index: usize, input: &psbt::Input, taproot: bool, findings: &mu
             sighash,
         });
     }
+    standard
 }
 
 /// The output an input spends, and whether the previous transaction proves it.
@@ -735,6 +754,50 @@ mod tests {
         }
     }
 
+    /// A single input with only `witness_utxo` is verified, but not when it
+    /// asks for a sighash that commits to less than the whole transaction.
+    #[test]
+    fn a_non_standard_sighash_drops_the_single_input_rule() {
+        let mut psbt = asking_for(Some(EcdsaSighashType::AllPlusAnyoneCanPay));
+        let prev = psbt.inputs[0].non_witness_utxo.take().unwrap();
+        psbt.inputs[0].witness_utxo = Some(prev.output[0].clone());
+
+        let (verified, findings) = run(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [AmountCheck::Unverified(sats(50_000))]
+        );
+        assert_eq!(
+            findings.concerns,
+            [
+                (
+                    Concern::NonStandardSighash {
+                        input: 0,
+                        sighash: EcdsaSighashType::AllPlusAnyoneCanPay.to_u32(),
+                    },
+                    Severity::Refuse
+                ),
+                (Concern::UnverifiedInputAmounts, Severity::Refuse),
+            ]
+        );
+    }
+
+    /// A proven amount stays proven whatever the sighash.
+    #[test]
+    fn a_non_standard_sighash_keeps_proven_amounts() {
+        let (verified, findings) = run(&asking_for(Some(EcdsaSighashType::None)));
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [AmountCheck::Verified(sats(50_000))]
+        );
+        assert!(
+            !findings
+                .concerns
+                .iter()
+                .any(|(concern, _)| *concern == Concern::UnverifiedInputAmounts)
+        );
+    }
+
     /// The sighash concerns `check_sighash` raises for one input asking for
     /// `sighash`, given whether the wallet is Taproot, as `verify_inputs`
     /// passes it. Called directly, so a test needs no input the wallet can
@@ -944,6 +1007,37 @@ mod tests {
         );
         assert!(findings.violations.is_empty());
         assert!(findings.concerns.is_empty());
+    }
+
+    #[test]
+    fn taproot_amounts_need_proof_with_anyonecanpay() {
+        // With `ANYONECANPAY`, a BIP341 signature commits to its own input's
+        // amount only: the BIP143 attack is back.
+        let key = our_key(0, 0);
+        let prev = previous_tx(&p2tr(&key), 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].witness_utxo = Some(prev.output[0].clone());
+        psbt.inputs[0].sighash_type = Some(TapSighashType::AllPlusAnyoneCanPay.into());
+        claim_tap(&mut psbt, 0, &key);
+
+        let (verified, findings) = run_taproot(&psbt);
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [AmountCheck::Unverified(sats(50_000))]
+        );
+        assert_eq!(
+            findings.concerns,
+            [
+                (
+                    Concern::NonStandardSighash {
+                        input: 0,
+                        sighash: TapSighashType::AllPlusAnyoneCanPay as u32,
+                    },
+                    Severity::Refuse
+                ),
+                (Concern::UnverifiedInputAmounts, Severity::Refuse),
+            ]
+        );
     }
 
     #[test]
