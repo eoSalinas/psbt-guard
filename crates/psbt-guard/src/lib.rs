@@ -46,7 +46,7 @@ mod testing;
 
 pub use analysis::{AmountCheck, Analysis, Input, Output, OutputKind, Summary};
 pub use approval::{ApprovedPsbt, Blocked};
-pub use finding::{Concern, Severity, Violation};
+pub use finding::{Concern, FeeBasis, Severity, Violation};
 pub use policy::Policy;
 pub use sign::{SignError, sign};
 pub use wallet::{Wallet, WalletError};
@@ -114,7 +114,7 @@ pub fn analyze(psbt: &[u8], wallet: &Wallet, policy: &Policy) -> Analysis {
         return Analysis::new(None, findings);
     };
     let outputs = outputs::verify_outputs(inputs, &psbt, wallet, &secp, &mut findings);
-    let verified = fee::summarize(outputs, &mut findings)
+    let verified = fee::summarize(outputs, &psbt, wallet.script_type(), &mut findings)
         .map(|(summary, proven)| Verified::new(summary, psbt, wallet.clone(), proven));
     Analysis::new(verified, findings)
 }

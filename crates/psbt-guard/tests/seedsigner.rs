@@ -61,7 +61,12 @@ fn analyze_case(case: &Case) -> Analysis {
     let psbt = STANDARD
         .decode(fs::read_to_string(dir.join(&case.file)).unwrap().trim())
         .unwrap();
-    analyze(&psbt, &wallet, &Policy::strict())
+    // The cases check proofs, and their fees are arbitrary: most would be
+    // `HighFee` under any limit. Only the fee limits are lifted.
+    let mut policy = Policy::strict();
+    policy.max_fee_rate_sat_vb = None;
+    policy.max_fee_percent = None;
+    analyze(&psbt, &wallet, &policy)
 }
 
 fn check(case: &Case) {

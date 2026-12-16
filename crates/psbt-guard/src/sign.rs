@@ -493,7 +493,7 @@ mod tests {
         let payees = [their_key(0, 0).script, their_key(0, 1).script];
         let mut psbt = psbt_paying(
             &[&prevs[0], &prevs[1]],
-            &[(&payees[0], 1_000), (&payees[1], 1_000)],
+            &[(&payees[0], 34_000), (&payees[1], 35_000)],
         );
         for (index, (prev, key)) in prevs.iter().zip([&receive, &change]).enumerate() {
             psbt.inputs[index].witness_utxo = Some(prev.output[0].clone());

@@ -116,9 +116,14 @@ pub(crate) fn previous_tx(script: &ScriptBuf, sats: u64, tag: u32) -> Transactio
 }
 
 /// A PSBT spending output 0 of each previous transaction to one output of
-/// another wallet. The PSBT inputs are empty: tests fill in what they check.
+/// another wallet, leaving a 1,000-sat fee (less if the inputs hold less).
+/// The PSBT inputs are empty: tests fill in what they check.
 pub(crate) fn psbt_spending(previous: &[&Transaction]) -> Psbt {
-    psbt_paying(previous, &[(&their_key(0, 0).script, 1_000)])
+    let total: u64 = previous.iter().map(|tx| tx.output[0].value.to_sat()).sum();
+    psbt_paying(
+        previous,
+        &[(&their_key(0, 0).script, total.saturating_sub(1_000))],
+    )
 }
 
 /// A PSBT spending output 0 of each previous transaction to `outputs`

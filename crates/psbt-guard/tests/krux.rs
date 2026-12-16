@@ -4,10 +4,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-use psbt_guard::bitcoin::Network;
 use psbt_guard::bitcoin::base64::Engine;
 use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
-use psbt_guard::{Analysis, Concern, OutputKind, Policy, Severity, Violation, Wallet, analyze};
+use psbt_guard::bitcoin::{Amount, Network};
+use psbt_guard::{
+    Analysis, Concern, FeeBasis, OutputKind, Policy, Severity, Violation, Wallet, analyze,
+};
 
 /// The Krux test wallet as P2WPKH, the wallet type 0.0.2 supports.
 const WPKH: &str = "wpkh([73c5da0a/84h/1h/0h]tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M/<0;1>/*)";
@@ -49,6 +51,11 @@ fn the_descriptor_file_is_the_test_wallet() {
 fn cases_in_scope() {
     use Violation::*;
     let unverified: &[Concern] = &[Concern::UnverifiedInputAmounts];
+    let high_fee = |fee, rate_sat_vb, sent| Concern::HighFee {
+        fee: Amount::from_sat(fee),
+        rate_sat_vb,
+        basis: FeeBasis::Sent(Amount::from_sat(sent)),
+    };
     let cases: &[(&str, &[Violation], &[Concern])] = &[
         (
             "01-forged-change-keeps-our-key.psbt",
@@ -80,20 +87,34 @@ fn cases_in_scope() {
             &[InconsistentInput { input: 0 }],
             &[],
         ),
+        // The input holds 10 BTC: all of it but the payment would be fee.
         (
             "07-witness-utxo-contradicting-previous-tx.psbt",
             &[InconsistentInput { input: 0 }],
-            &[],
+            &[high_fee(999_900_000, 9_090_000, 100_000)],
         ),
         ("08-outputs-exceed-inputs.psbt", &[OutputsExceedInputs], &[]),
         ("09-no-inputs-no-outputs.psbt", &[NoInputs], &[]),
         ("10-no-inputs-op-return-output.psbt", &[NoInputs], &[]),
         ("11-two-unproven-amounts.psbt", &[], unverified),
-        ("12-unproven-amounts-a.psbt", &[], unverified),
+        // The lie the attack relies on shows as a fee of 1 BTC.
+        (
+            "12-unproven-amounts-a.psbt",
+            &[],
+            &[
+                Concern::UnverifiedInputAmounts,
+                high_fee(100_010_000, 561_853, 99_990_000),
+            ],
+        ),
         ("13-unproven-amounts-b.psbt", &[], unverified),
         ("14-unproven-amounts-c.psbt", &[], unverified),
         ("15-two-inputs-with-previous-txs.psbt", &[], &[]),
-        ("16-single-unproven-input.psbt", &[], &[]),
+        // An 11% fee, above the strict policy's 10%.
+        (
+            "16-single-unproven-input.psbt",
+            &[],
+            &[high_fee(10_000, 90, 90_000)],
+        ),
         ("17-zero-fee.psbt", &[], &[]),
         // Refused for spending a P2PKH input, which isn't this wallet's.
         (

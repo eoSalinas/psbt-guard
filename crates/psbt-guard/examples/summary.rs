@@ -38,7 +38,7 @@ use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
 use psbt_guard::bitcoin::bip32::Xpriv;
 use psbt_guard::bitcoin::{Address, Amount, Network, Script};
 use psbt_guard::{
-    AmountCheck, Concern, OutputKind, Policy, Severity, Violation, Wallet, analyze, sign,
+    AmountCheck, Concern, FeeBasis, OutputKind, Policy, Severity, Violation, Wallet, analyze, sign,
 };
 
 /// The network the example runs on: the crate supports test networks only.
@@ -239,6 +239,21 @@ fn describe_concern(concern: &Concern) -> String {
         Concern::NonStandardSighash { input, sighash } => format!(
             "Input #{input} asks for sighash {sighash:#x}: its signature could be reused in a transaction you never saw."
         ),
+        Concern::HighFee {
+            fee,
+            rate_sat_vb,
+            basis,
+        } => {
+            let basis = match basis {
+                FeeBasis::Sent(sent) => format!("{} sat sent", sent.to_sat()),
+                FeeBasis::Inputs(inputs) => format!("{} sat spent", inputs.to_sat()),
+                _ => format!("{basis:?}"),
+            };
+            format!(
+                "The fee is {} sat ({rate_sat_vb} sat/vB) for {basis}: above your limits.",
+                fee.to_sat()
+            )
+        }
         _ => format!("Unknown concern: {concern:?}"),
     }
 }

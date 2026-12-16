@@ -2,6 +2,8 @@
 //!
 //! Findings are data, never strings: the signer's UI translates them.
 
+use bitcoin::Amount;
+
 use crate::policy::Policy;
 
 /// A problem that always refuses the PSBT.
@@ -133,6 +135,41 @@ pub enum Concern {
         /// The sighash type it asks for, as `PSBT_IN_SIGHASH_TYPE` states it.
         sighash: u32,
     },
+    /// The fee is above a limit of the policy: its rate is above
+    /// [`Policy::max_fee_rate_sat_vb`](crate::Policy::max_fee_rate_sat_vb),
+    /// or it is more than
+    /// [`Policy::max_fee_percent`](crate::Policy::max_fee_percent) of the
+    /// `basis`.
+    ///
+    /// A host can set a fee that eats the payment, by mistake or to burn the
+    /// user's money. What is too high depends on the mempool, so the limits
+    /// are the signer's.
+    ///
+    /// The rate is estimated from the size the transaction will have once
+    /// signed, with the largest signature, and rounded down: the limits are
+    /// for absurd fees, and a fee just above one may pass.
+    ///
+    /// Severity: [`Policy::high_fee`](crate::Policy::high_fee).
+    HighFee {
+        /// The fee, as in the [`Summary`](crate::Summary).
+        fee: Amount,
+        /// The fee rate, in sat/vB, rounded down.
+        rate_sat_vb: u64,
+        /// What the percentage is of.
+        basis: FeeBasis,
+    },
+}
+
+/// What a fee is compared to, in [`Concern::HighFee`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FeeBasis {
+    /// The amount leaving the wallet: the sum of the
+    /// [`Spend`](crate::OutputKind::Spend) outputs.
+    Sent(Amount),
+    /// The amount the inputs spend, when nothing leaves the wallet: a
+    /// consolidation into change, or a payment to ourselves.
+    Inputs(Amount),
 }
 
 /// What the signer does with a [`Concern`].
@@ -156,6 +193,11 @@ pub(crate) struct Findings {
 }
 
 impl Findings {
+    /// The policy the concerns are judged by.
+    pub(crate) fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
     pub(crate) fn new(policy: Policy) -> Findings {
         Findings {
             policy,
