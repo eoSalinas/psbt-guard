@@ -57,7 +57,7 @@ pub enum Concern {
     NonStandardSighash { input: usize, sighash: u32 },             // signs less than the whole transaction
     DerivationPathMismatch { input: usize },                       // our key, at an unexpected path
     HighFee { fee: Amount, rate_sat_vb: u64, basis: FeeBasis },    // above the Policy's limits; basis: amount sent, or inputs if nothing leaves
-    ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, but a coordinator may never find it
+    ChangeIndexBeyondWindow { output: usize, index: u32 },         // real change, too far above the inputs' indexes for a coordinator to find
 }
 
 pub enum Severity { Refuse, Warn, Info }
@@ -104,6 +104,8 @@ pub struct Policy {
     pub high_fee: Severity,
     pub max_fee_rate_sat_vb: Option<u64>,  // None: no limit
     pub max_fee_percent: Option<u8>,
+    pub change_index_beyond_window: Severity,
+    pub change_index_window: u32,             // above the inputs' highest index
 }
 
 impl Policy {

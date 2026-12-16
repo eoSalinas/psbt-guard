@@ -34,6 +34,15 @@ impl VerifiedInputs {
     pub(crate) fn into_parts(self) -> (Vec<Input>, Vec<ProvenInput>) {
         (self.inputs, self.proven)
     }
+
+    /// The highest derivation index an input was proven to spend from, on
+    /// either branch; 0 if none was.
+    pub(crate) fn highest_index(&self) -> u32 {
+        (self.proven.iter())
+            .filter_map(|input| input.key.map(|key| key.index))
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// What the inputs stage proved about one input, kept for signing.

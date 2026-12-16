@@ -179,18 +179,36 @@ fn non_standard_sighash_is_refused() {
     }
 }
 
+/// Our outputs more than 1000 indexes above the inputs' (all at index 0).
+/// The fake input entries claim a high index to widen the window: they are
+/// refuted, and a refuted claim doesn't widen it.
 #[test]
-#[ignore = "ChangeIndexBeyondWindow: Policy (0.0.5)"]
 fn own_outputs_beyond_the_index_window_are_flagged() {
-    for file in [
-        "26-change-beyond-index-window.psbt",
-        "27-change-at-huge-index.psbt",
-        "28-change-at-huge-index-fake-input-entry.psbt",
-        "29-self-transfer-beyond-index-window.psbt",
-        "30-self-transfer-at-huge-index.psbt",
-        "31-self-transfer-at-huge-index-fake-input-entry.psbt",
+    use Violation::*;
+    for (file, violations, index) in [
+        ("26-change-beyond-index-window.psbt", &[][..], 1001),
+        ("27-change-at-huge-index.psbt", &[], 123_456_789),
+        (
+            "28-change-at-huge-index-fake-input-entry.psbt",
+            &[FalseInputClaim { input: 0 }],
+            123_456_789,
+        ),
+        ("29-self-transfer-beyond-index-window.psbt", &[], 1001),
+        ("30-self-transfer-at-huge-index.psbt", &[], 123_456_789),
+        (
+            "31-self-transfer-at-huge-index-fake-input-entry.psbt",
+            &[FalseInputClaim { input: 0 }],
+            123_456_789,
+        ),
     ] {
-        assert!(!analyze_case(file, WPKH).concerns().is_empty(), "{file}");
+        let analysis = analyze_case(file, WPKH);
+        assert_eq!(analysis.violations(), violations, "{file}");
+        assert_eq!(
+            concerns(&analysis),
+            [Concern::ChangeIndexBeyondWindow { output: 0, index }],
+            "{file}"
+        );
+        assert!(is_refused(&analysis), "{file}");
     }
 }
 
