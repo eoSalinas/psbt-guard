@@ -71,7 +71,8 @@ pub(crate) fn verify_outputs<C: Verification>(
 /// `bip32_derivation` and from `tap_key_origins` without leaf hashes (the
 /// wallet has no script tree). If any is
 /// false, the PSBT is lying about the wallet: [`Violation::FakeChange`], and
-/// the output is a `Spend`. Otherwise a genuine source makes it `Change` or
+/// the output is a `Spend`. So is a P2SH-P2WPKH wallet's output whose
+/// `redeem_script` isn't the P2WPKH script of the proven key. Otherwise a genuine source makes it `Change` or
 /// `SelfTransfer`. Sources about other wallets, even of the same seed, prove
 /// nothing: the output is a `Spend`, shown with its amount leaving, so nothing
 /// is hidden. An output with no source is a `Spend` even if its script happens
@@ -97,10 +98,22 @@ fn classify<C: Verification>(
                 findings.violation(Violation::FakeChange { output: index });
                 return OutputKind::Spend;
             }
-            Claim::Genuine(OurKey { branch, index, .. }) => {
+            Claim::Genuine(OurKey {
+                key,
+                branch,
+                index: derived,
+            }) => {
+                if let Some(given) = &output.redeem_script
+                    && wallet
+                        .redeem_script(&key)
+                        .is_some_and(|expected| expected != *given)
+                {
+                    findings.violation(Violation::FakeChange { output: index });
+                    return OutputKind::Spend;
+                }
                 kind = match branch {
-                    Branch::Change => OutputKind::Change { index },
-                    Branch::Receive => OutputKind::SelfTransfer { index },
+                    Branch::Change => OutputKind::Change { index: derived },
+                    Branch::Receive => OutputKind::SelfTransfer { index: derived },
                 };
             }
         }
@@ -119,8 +132,8 @@ mod tests {
     use crate::finding::{Concern, Severity};
     use crate::inputs::{parse, verify_inputs};
     use crate::testing::{
-        Key, claim, claim_output, claim_tap, claim_tap_output, our_key, p2tr, previous_tx,
-        psbt_paying, their_key, tr_wallet, wallet,
+        Key, claim, claim_output, claim_tap, claim_tap_output, our_key, p2sh_p2wpkh, p2tr,
+        previous_tx, psbt_paying, sh_wpkh_wallet, their_key, tr_wallet, wallet,
     };
 
     /// A PSBT with one proven input of ours paying 1,000 sats to each script.
@@ -349,6 +362,70 @@ mod tests {
         let change = our_key(1, 4);
         let theirs = p2tr(&their_key(1, 4));
         let (outputs, findings) = run_taproot(&[&theirs], &[(0, change)]);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
+        assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
+    }
+
+    /// A PSBT with one P2SH-P2WPKH input of the nested segwit wallet paying
+    /// 1,000 sats to each script, with `redeem` as each output's redeem
+    /// script, run through both stages against that wallet.
+    fn run_nested(
+        scripts: &[&bitcoin::ScriptBuf],
+        claims: &[(usize, Key, Option<bitcoin::ScriptBuf>)],
+    ) -> (Vec<Output>, Findings) {
+        let key = our_key(0, 0);
+        let prev = previous_tx(&p2sh_p2wpkh(&key), 50_000, 1);
+        let outputs = scripts
+            .iter()
+            .map(|script| (*script, 1_000))
+            .collect::<Vec<_>>();
+        let mut psbt = psbt_paying(&[&prev], &outputs);
+        psbt.inputs[0].non_witness_utxo = Some(prev.clone());
+        claim(&mut psbt, 0, &key);
+        for (index, key, redeem) in claims {
+            claim_output(&mut psbt, *index, key);
+            psbt.outputs[*index].redeem_script = redeem.clone();
+        }
+
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let wallet = sh_wpkh_wallet();
+        let secp = Secp256k1::verification_only();
+        let mut findings = Findings::default();
+        let inputs = verify_inputs(&psbt, &wallet, &secp, &mut findings).expect("inputs are known");
+        let verified = verify_outputs(inputs, &psbt, &wallet, &secp, &mut findings);
+        (verified.outputs, findings)
+    }
+
+    #[test]
+    fn nested_segwit_change_is_proven() {
+        let change = our_key(1, 4);
+        let payee = their_key(0, 0).script;
+        let redeem = Some(change.script.clone());
+        for redeem in [redeem, None] {
+            let claims = [(1, our_key(1, 4), redeem)];
+            let (outputs, findings) = run_nested(&[&payee, &p2sh_p2wpkh(&change)], &claims);
+            assert_eq!(
+                kinds(&outputs),
+                [OutputKind::Spend, OutputKind::Change { index: 4 }]
+            );
+            assert!(findings.violations.is_empty());
+        }
+    }
+
+    #[test]
+    fn nested_segwit_change_with_another_redeem_script_is_fake() {
+        let change = our_key(1, 4);
+        let claims = [(0, our_key(1, 4), Some(our_key(1, 5).script))];
+        let (outputs, findings) = run_nested(&[&p2sh_p2wpkh(&change)], &claims);
+        assert_eq!(kinds(&outputs), [OutputKind::Spend]);
+        assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
+    }
+
+    #[test]
+    fn fake_nested_segwit_change_is_refused() {
+        // Our change source, on an output paying another wallet's key.
+        let theirs = p2sh_p2wpkh(&their_key(1, 4));
+        let (outputs, findings) = run_nested(&[&theirs], &[(0, our_key(1, 4), None)]);
         assert_eq!(kinds(&outputs), [OutputKind::Spend]);
         assert_eq!(findings.violations, [Violation::FakeChange { output: 0 }]);
     }

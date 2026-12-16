@@ -42,15 +42,15 @@ inside the test, so the bytes carry none. Cases 22 to 25 are Krux's
 | 22 `sighash-all` | `test_check_sighash_allows_default_and_all` | nothing |
 | 23–25 `sighash-*` | `test_check_sighash_rejects_*` | `NonStandardSighash { input: 0, .. }`, and `UnverifiedInputAmounts`: without `SIGHASH_ALL`, a single input's amount needs the previous transaction |
 | 26–31 `*-beyond-index-window`, `*-at-huge-index*` | `test_distant_own_index_is_flagged` | `ChangeIndexBeyondWindow`; `FalseInputClaim` too for the fake input entries |
+| 35–36 `p2sh-p2wpkh-*` | `test_outputs_singlesig_forged_ownership` | `FakeChange`, with the `sh(wpkh)` wallet |
 | 39–40 `p2tr-*` | `test_outputs_singlesig_forged_ownership` | `FakeChange`, with the `tr` wallet |
 
 Ignored until the crate supports them:
 
 | File | Krux test | Waits for |
 |---|---|---|
-| 32 `op-return-with-value` | `test_init_fails_with_op_return_output` | [#37](https://github.com/eoSalinas/psbt-guard/issues/37), 0.0.5 |
+| 32 `op-return-with-value` | `test_init_fails_with_op_return_output` | [#37](https://github.com/eoSalinas/psbt-guard/issues/37), 0.0.6 |
 | 33–34 `*-psbt-v2` | `test_rejects_psbt_without_inputs` (version 2) | [#31](https://github.com/eoSalinas/psbt-guard/issues/31), 0.1.0 |
-| 35–36 `p2sh-p2wpkh-*` | `test_outputs_singlesig_forged_ownership` | [#91](https://github.com/eoSalinas/psbt-guard/issues/91), 0.0.6 |
 | 37–38 `p2pkh-*` | `test_outputs_singlesig_forged_ownership` | [#92](https://github.com/eoSalinas/psbt-guard/issues/92) |
 
 ## Where we differ from Krux

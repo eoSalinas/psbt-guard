@@ -9,7 +9,7 @@ use bitcoin::key::{Keypair, TapTweak};
 use bitcoin::psbt::PsbtSighashType;
 use bitcoin::secp256k1::{Message, Secp256k1, SecretKey, Signing, Verification};
 use bitcoin::sighash::{EcdsaSighashType, Prevouts, SighashCache, TapSighashType};
-use bitcoin::{Psbt, Transaction, TxOut, ecdsa, psbt, taproot};
+use bitcoin::{Psbt, ScriptBuf, Transaction, TxOut, ecdsa, psbt, taproot};
 
 use crate::approval::{ApprovedPsbt, SigningInput};
 use crate::wallet::{Branch, ScriptType};
@@ -21,10 +21,11 @@ use crate::wallet::{Branch, ScriptType};
 /// analysis proved it spends, derived here from `master`, never with a
 /// derivation the PSBT claims.
 ///
-/// For a `wpkh` wallet, signatures are ECDSA, commit to the input's amount
-/// as the analysis established it (BIP143), and use low-R, deterministic
-/// nonces (RFC 6979), as Bitcoin Core does. They are added to each input's
-/// `partial_sigs`.
+/// For a `wpkh` or `sh(wpkh)` wallet, signatures are ECDSA, commit to the
+/// input's amount as the analysis established it (BIP143), and use low-R,
+/// deterministic nonces (RFC 6979), as Bitcoin Core does. They are added to
+/// each input's `partial_sigs`; for `sh(wpkh)`, the finalizer also needs the
+/// input's `redeem_script`, which the coordinator supplies.
 ///
 /// For a `tr` wallet, signatures are Schnorr (BIP340) key-path spends with
 /// the BIP86 tweaked key, commit to the spent outputs as the analysis
@@ -39,7 +40,7 @@ use crate::wallet::{Branch, ScriptType};
 ///
 /// `aux_rand` is the BIP340 auxiliary randomness: pass 32 fresh random
 /// bytes for each call, which protects the key against side channels. The
-/// crate has no randomness of its own. A `wpkh` wallet doesn't use it.
+/// crate has no randomness of its own. ECDSA wallets don't use it.
 ///
 /// Finalizing the PSBT is the coordinator's job.
 ///
@@ -116,7 +117,7 @@ pub fn sign(approved: ApprovedPsbt, master: &Xpriv, aux_rand: [u8; 32]) -> Resul
 /// How an input is signed, once its requested sighash type is accepted.
 #[derive(Debug, Clone, Copy)]
 enum Sighash {
-    /// ECDSA, P2WPKH.
+    /// ECDSA, P2WPKH or P2SH-P2WPKH.
     Ecdsa(EcdsaSighashType),
     /// Schnorr, Taproot key path.
     Taproot(TapSighashType),
@@ -128,7 +129,7 @@ enum Sighash {
 /// an undefined value for neither.
 fn sighash_type(script_type: ScriptType, asked: Option<PsbtSighashType>) -> Option<Sighash> {
     match script_type {
-        ScriptType::Wpkh => match asked {
+        ScriptType::Wpkh | ScriptType::ShWpkh => match asked {
             None => Some(Sighash::Ecdsa(EcdsaSighashType::All)),
             Some(asked) => asked.ecdsa_hash_ty().ok().map(Sighash::Ecdsa),
         },
@@ -184,10 +185,13 @@ fn sign_ecdsa<C: Signing>(
     sighash_type: EcdsaSighashType,
     secret: &SecretKey,
 ) -> Option<Signature> {
+    // The script code is the P2WPKH script of the key, also for P2SH-P2WPKH,
+    // whose P2SH script only wraps it (BIP143).
+    let key = bitcoin::CompressedPublicKey(input.key.key);
     let sighash = cache
         .p2wpkh_signature_hash(
             index,
-            &input.spent.script_pubkey,
+            &ScriptBuf::new_p2wpkh(&key.wpubkey_hash()),
             input.spent.value,
             sighash_type,
         )
@@ -277,12 +281,65 @@ mod tests {
 
     use super::*;
     use crate::testing::{
-        claim, our_key, our_master, previous_tx, psbt_spending, their_master, wallet,
+        claim, our_key, our_master, p2sh_p2wpkh, previous_tx, psbt_spending, sh_wpkh_wallet,
+        their_master, wallet,
     };
     use crate::{Policy, Severity};
 
     /// The BIP340 auxiliary randomness; a P2WPKH wallet ignores it.
     const AUX: [u8; 32] = [0; 32];
+
+    /// The BIP143 signature hash of a P2WPKH spend, from its script code
+    /// (the P2PKH script of the key) and not from the spent script, so it
+    /// also holds for P2SH-P2WPKH.
+    fn bip143_message(
+        cache: &mut SighashCache<&Transaction>,
+        index: usize,
+        input: &SigningInput,
+    ) -> Message {
+        let key = bitcoin::PublicKey::new(input.key.key);
+        let script_code = ScriptBuf::new_p2pkh(&key.pubkey_hash());
+        let sighash = cache
+            .p2wsh_signature_hash(
+                index,
+                &script_code,
+                input.spent.value,
+                EcdsaSighashType::All,
+            )
+            .unwrap();
+        Message::from_digest(sighash.to_byte_array())
+    }
+
+    #[test]
+    fn nested_segwit_inputs_are_signed_as_p2wpkh() {
+        let (receive, change) = (our_key(0, 3), our_key(1, 7));
+        let prevs = [
+            previous_tx(&p2sh_p2wpkh(&receive), 50_000, 1),
+            previous_tx(&p2sh_p2wpkh(&change), 20_000, 2),
+        ];
+        let mut psbt = psbt_spending(&[&prevs[0], &prevs[1]]);
+        for (index, (prev, key)) in prevs.iter().zip([&receive, &change]).enumerate() {
+            psbt.inputs[index].non_witness_utxo = Some(prev.clone());
+            psbt.inputs[index].redeem_script = Some(key.script.clone());
+            claim(&mut psbt, index, key);
+        }
+        let approved = crate::analyze(&psbt.serialize(), &sh_wpkh_wallet(), &Policy::strict())
+            .approve(&[])
+            .unwrap();
+        let (unsigned, _, inputs) = approved.clone().into_parts();
+        let signed = sign(approved, &our_master(), AUX).unwrap();
+
+        let secp = Secp256k1::verification_only();
+        let mut cache = SighashCache::new(&unsigned.unsigned_tx);
+        for (index, input) in inputs.iter().enumerate() {
+            let sigs = &signed.inputs[index].partial_sigs;
+            assert_eq!(sigs.len(), 1, "input {index}");
+            let signature = sigs[&bitcoin::PublicKey::new(input.key.key)];
+            let message = bip143_message(&mut cache, index, input);
+            secp.verify_ecdsa(&message, &signature.signature, &input.key.key)
+                .unwrap();
+        }
+    }
 
     /// A PSBT spending a receive coin, proven, and a change coin with only
     /// `witness_utxo`: the single unproven input is still signable.

@@ -119,9 +119,15 @@ fn check_fee(
 /// 33-byte key; a Taproot key-path witness is a 64-byte signature, plus a
 /// sighash byte unless it is `SIGHASH_DEFAULT`. Each comes with its length
 /// prefixes and item count.
+///
+/// A P2SH-P2WPKH input also has a `scriptSig` the unsigned transaction
+/// lacks: one push of the 22-byte redeem script, 23 bytes that count four
+/// times, as all non-witness data does.
 fn vsize(psbt: &Psbt, script_type: ScriptType) -> Option<u64> {
+    const P2WPKH_WITNESS: u64 = 1 + (1 + 72) + (1 + 33);
     let mut witnesses = psbt.inputs.iter().map(|input| match script_type {
-        ScriptType::Wpkh => 1 + (1 + 72) + (1 + 33),
+        ScriptType::Wpkh => P2WPKH_WITNESS,
+        ScriptType::ShWpkh => P2WPKH_WITNESS + 23 * 4,
         ScriptType::Tr => {
             let sighash_byte = input
                 .sighash_type
@@ -406,11 +412,14 @@ mod tests {
         use bitcoin::{TapSighashType, Witness};
 
         use crate::sign;
-        use crate::testing::{claim_tap, our_master, p2tr, psbt_spending, tr_wallet};
+        use crate::testing::{
+            claim_tap, our_master, p2sh_p2wpkh, p2tr, psbt_spending, sh_wpkh_wallet, tr_wallet,
+        };
 
         let keys = [our_key(0, 0), our_key(1, 1), our_key(0, 2)];
         for (script_type, sighash) in [
             (ScriptType::Wpkh, None),
+            (ScriptType::ShWpkh, None),
             (ScriptType::Tr, None),
             (ScriptType::Tr, Some(TapSighashType::All)),
         ] {
@@ -421,6 +430,7 @@ mod tests {
                     .map(|(tag, key)| {
                         let script = match script_type {
                             ScriptType::Wpkh => key.script.clone(),
+                            ScriptType::ShWpkh => p2sh_p2wpkh(key),
                             ScriptType::Tr => p2tr(key),
                         };
                         previous_tx(&script, 50_000, tag as u32)
@@ -431,12 +441,13 @@ mod tests {
                     psbt.inputs[index].non_witness_utxo = Some(prev.clone());
                     psbt.inputs[index].sighash_type = sighash.map(Into::into);
                     match script_type {
-                        ScriptType::Wpkh => claim(&mut psbt, index, key),
+                        ScriptType::Wpkh | ScriptType::ShWpkh => claim(&mut psbt, index, key),
                         ScriptType::Tr => claim_tap(&mut psbt, index, key),
                     }
                 }
                 let wallet = match script_type {
                     ScriptType::Wpkh => wallet(),
+                    ScriptType::ShWpkh => sh_wpkh_wallet(),
                     ScriptType::Tr => tr_wallet(),
                 };
                 let estimate = vsize(&psbt, script_type).unwrap();
@@ -446,9 +457,19 @@ mod tests {
                     .unwrap();
                 let signed = sign(approved, &our_master(), [0; 32]).unwrap();
                 let mut tx = signed.unsigned_tx.clone();
-                for (txin, input) in tx.input.iter_mut().zip(&signed.inputs) {
+                for ((txin, input), key) in tx.input.iter_mut().zip(&signed.inputs).zip(&keys) {
                     txin.witness = match script_type {
-                        ScriptType::Wpkh => {
+                        ScriptType::Wpkh | ScriptType::ShWpkh => {
+                            if script_type == ScriptType::ShWpkh {
+                                txin.script_sig = bitcoin::script::Builder::new()
+                                    .push_slice(
+                                        <&bitcoin::script::PushBytes>::try_from(
+                                            key.script.as_bytes(),
+                                        )
+                                        .unwrap(),
+                                    )
+                                    .into_script();
+                            }
                             let (key, signature) = input.partial_sigs.iter().next().unwrap();
                             Witness::p2wpkh(signature, &key.inner)
                         }

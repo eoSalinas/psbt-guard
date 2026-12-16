@@ -56,6 +56,22 @@ pub(crate) fn tr_wallet() -> Wallet {
     Wallet::new(&format!("tr({origin}{xpub}/<0;1>/*)"), Network::Regtest).unwrap()
 }
 
+/// The P2SH-P2WPKH (BIP49) regtest wallet of [`account`].
+pub(crate) fn sh_wpkh_wallet() -> Wallet {
+    let (origin, xpub, _) = account(NetworkKind::Test);
+    Wallet::new(
+        &format!("sh(wpkh({origin}{xpub}/<0;1>/*))"),
+        Network::Regtest,
+    )
+    .unwrap()
+}
+
+/// The P2SH-P2WPKH script of `key`, as [`sh_wpkh_wallet`] receives to. Its
+/// redeem script is `key.script`.
+pub(crate) fn p2sh_p2wpkh(key: &Key) -> ScriptBuf {
+    ScriptBuf::new_p2sh(&key.script.script_hash())
+}
+
 /// The P2TR key-path script (BIP86) of `key`, as [`tr_wallet`] receives to.
 pub(crate) fn p2tr(key: &Key) -> ScriptBuf {
     ScriptBuf::new_p2tr(&Secp256k1::new(), key.public_key.into(), None)

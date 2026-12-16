@@ -16,9 +16,9 @@
 //! sign(ApprovedPsbt, &master, aux_rand) ─▶ the PSBT with our signatures
 //! ```
 //!
-//! Status: early. [`analyze`] verifies single-sig P2WPKH and Taproot
-//! key-path PSBTs on test networks; the API may change in any `0.0.x`
-//! release.
+//! Status: early. [`analyze`] verifies single-sig P2WPKH, P2SH-P2WPKH and
+//! Taproot key-path PSBTs on test networks; the API may change in any
+//! `0.0.x` release.
 
 #![no_std]
 #![forbid(unsafe_code)]
