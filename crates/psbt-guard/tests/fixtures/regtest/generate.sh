@@ -3,6 +3,9 @@
 #
 # Needs bitcoind, bitcoin-cli and jq. Starts a throwaway regtest node in a
 # temporary directory, so re-running it only overwrites the fixtures.
+#
+# Usage: generate.sh [wpkh] [sh-wpkh] [tr]. With no arguments, all three
+# wallets' files are regenerated.
 set -euo pipefail
 
 out=$(cd "$(dirname "$0")" && pwd)
@@ -27,19 +30,25 @@ payee=$(cli -rpcwallet=miner getnewaddress)
 attacker=$(cli -rpcwallet=miner getaddressinfo "$(cli -rpcwallet=miner getnewaddress)" | jq -r .scriptPubKey)
 
 # One wallet per script type, from the same root key: P2WPKH at m/84'/1'/0'
-# (files without a prefix) and BIP86 Taproot at m/86'/1'/0' (prefix `tr-`).
-for kind in wpkh tr; do
+# (files without a prefix), P2SH-P2WPKH at m/49'/1'/0' (prefix `sh-wpkh-`)
+# and BIP86 Taproot at m/86'/1'/0' (prefix `tr-`).
+kinds=("$@")
+[ ${#kinds[@]} -gt 0 ] || kinds=(wpkh sh-wpkh tr)
+for kind in "${kinds[@]}"; do
     case $kind in
-        wpkh) purpose=84; prefix=; sighash=ALL; type=bech32 ;;
-        tr) purpose=86; prefix=tr-; sighash=DEFAULT; type=bech32m ;;
+        wpkh) purpose=84; prefix=; sighash=ALL; type=bech32; wrap='wpkh(%s)' ;;
+        sh-wpkh) purpose=49; prefix=sh-wpkh-; sighash=ALL; type=p2sh-segwit; wrap='sh(wpkh(%s))' ;;
+        tr) purpose=86; prefix=tr-; sighash=DEFAULT; type=bech32m; wrap='tr(%s)' ;;
+        *) echo "unknown wallet: $kind" >&2; exit 1 ;;
     esac
-    wallet=ours_$kind
+    wallet=ours_${kind/-/_}
     rpc() { cli -rpcwallet="$wallet" "$@"; }
 
     cli -named createwallet wallet_name="$wallet" blank=true >/dev/null
     import='[]'
     for branch in 0 1; do
-        desc="$kind($tprv/${purpose}h/1h/0h/$branch/*)"
+        # shellcheck disable=SC2059
+        desc=$(printf "$wrap" "$tprv/${purpose}h/1h/0h/$branch/*")
         checksum=$(cli getdescriptorinfo "$desc" | jq -r .checksum)
         internal=$([ "$branch" = 1 ] && echo true || echo false)
         import=$(jq -c --arg d "$desc#$checksum" --argjson i "$internal" \
@@ -96,6 +105,9 @@ for kind in wpkh tr; do
 done
 
 echo "core: $(bitcoind -version | head -1)"
-for f in simple-send with-change tr-simple-send tr-with-change; do
-    echo "$f: $(cli decodepsbt "$(cat "$out/$f.psbt")" | jq -c '[.inputs[] | has("non_witness_utxo")]') non_witness_utxo per input"
+for kind in "${kinds[@]}"; do
+    prefix=$([ "$kind" = wpkh ] || echo "$kind-")
+    for f in "${prefix}simple-send" "${prefix}with-change"; do
+        echo "$f: $(cli decodepsbt "$(cat "$out/$f.psbt")" | jq -c '[.inputs[] | has("non_witness_utxo")]') non_witness_utxo per input"
+    done
 done
