@@ -100,7 +100,7 @@ fn every_file_is_listed_once() {
         .into_iter()
         .map(|case| case.file)
         .collect::<Vec<_>>();
-    assert_eq!(listed.len(), 59);
+    assert_eq!(listed.len(), 76);
     assert_eq!(
         listed.iter().cloned().collect::<BTreeSet<_>>(),
         psbt_files(&vectors())
@@ -110,7 +110,7 @@ fn every_file_is_listed_once() {
         .into_iter()
         .map(|fields| fields[0].clone())
         .collect::<Vec<_>>();
-    assert_eq!(later.len(), 118);
+    assert_eq!(later.len(), 101);
     assert_eq!(
         later.into_iter().collect::<BTreeSet<_>>(),
         psbt_files(&vectors().join("later"))
