@@ -47,6 +47,8 @@ pub struct Policy {
     /// How far above the inputs' highest index an output of ours may be
     /// without raising [`Concern::ChangeIndexBeyondWindow`].
     pub change_index_window: u32,
+    /// The severity of [`Concern::OpReturnBurn`].
+    pub op_return_burn: Severity,
 }
 
 impl Policy {
@@ -69,6 +71,7 @@ impl Policy {
             max_fee_percent: Some(10),
             change_index_beyond_window: Severity::Refuse,
             change_index_window: 1_000,
+            op_return_burn: Severity::Refuse,
         }
     }
 
@@ -79,6 +82,7 @@ impl Policy {
             Concern::NonStandardSighash { .. } => self.nonstandard_sighash,
             Concern::HighFee { .. } => self.high_fee,
             Concern::ChangeIndexBeyondWindow { .. } => self.change_index_beyond_window,
+            Concern::OpReturnBurn { .. } => self.op_return_burn,
         }
     }
 }
@@ -111,6 +115,13 @@ mod tests {
         }
     }
 
+    fn burn() -> Concern {
+        Concern::OpReturnBurn {
+            output: 0,
+            amount: bitcoin::Amount::from_sat(1_000),
+        }
+    }
+
     #[test]
     fn strict_refuses_every_concern() {
         let policy = Policy::strict();
@@ -122,6 +133,7 @@ mod tests {
             },
             high_fee(),
             beyond_window(),
+            burn(),
         ] {
             assert_eq!(policy.severity(&concern), Severity::Refuse, "{concern:?}");
         }
@@ -134,7 +146,7 @@ mod tests {
     /// Each field sets its own concern's severity, and only that one.
     #[test]
     fn each_field_sets_its_concern() {
-        let set: [(Field, Concern); 4] = [
+        let set: [(Field, Concern); 5] = [
             (
                 |policy| &mut policy.unverified_input_amounts,
                 Concern::UnverifiedInputAmounts,
@@ -151,6 +163,7 @@ mod tests {
                 |policy| &mut policy.change_index_beyond_window,
                 beyond_window(),
             ),
+            (|policy| &mut policy.op_return_burn, burn()),
         ];
         for (field, concern) in &set {
             for severity in [Severity::Refuse, Severity::Warn, Severity::Info] {

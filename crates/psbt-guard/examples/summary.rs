@@ -38,7 +38,8 @@ use psbt_guard::bitcoin::base64::engine::general_purpose::STANDARD;
 use psbt_guard::bitcoin::bip32::Xpriv;
 use psbt_guard::bitcoin::{Address, Amount, Network, Script};
 use psbt_guard::{
-    AmountCheck, Concern, FeeBasis, OutputKind, Policy, Severity, Violation, Wallet, analyze, sign,
+    AmountCheck, Concern, FeeBasis, Output, OutputKind, Policy, Severity, Violation, Wallet,
+    analyze, sign,
 };
 
 /// The network the example runs on: the crate supports test networks only.
@@ -91,7 +92,7 @@ fn main() -> ExitCode {
             println!(
                 "  #{index}  {}  {:<16}  {}",
                 btc(output.amount),
-                kind(&output.kind),
+                kind(output),
                 address(&output.script_pubkey),
             );
         }
@@ -190,8 +191,10 @@ fn amount_check(check: AmountCheck) -> String {
     }
 }
 
-fn kind(kind: &OutputKind) -> String {
-    match kind {
+fn kind(output: &Output) -> String {
+    match output.kind {
+        // Data, not a payment: the amount, if any, is burned.
+        OutputKind::Spend if output.script_pubkey.is_op_return() => "data (OP_RETURN)".into(),
         OutputKind::Spend => "spend".into(),
         OutputKind::Change { index } => format!("change #{index}"),
         OutputKind::SelfTransfer { index } => format!("to yourself #{index}"),
@@ -256,6 +259,10 @@ fn describe_concern(concern: &Concern) -> String {
         }
         Concern::ChangeIndexBeyondWindow { output, index } => format!(
             "Output #{output} is yours, at index {index}: far beyond your other addresses, where your wallet may never find it."
+        ),
+        Concern::OpReturnBurn { output, amount } => format!(
+            "Output #{output} is OP_RETURN data carrying {} sat: that amount is burned, paid to no one.",
+            amount.to_sat()
         ),
         _ => format!("Unknown concern: {concern:?}"),
     }
