@@ -15,7 +15,7 @@ sign(ApprovedPsbt, &root key, aux_rand) ─▶ the PSBT with your signatures
 
 Why it exists and how it works: [docs/design.md](docs/design.md).
 
-> **Status:** early: single-sig P2WPKH and Taproot key-path on test networks. The API may change in any `0.0.x` release.
+> **Status:** early: single-sig P2WPKH, P2SH-P2WPKH and Taproot key-path on test networks. The API may change in any `0.0.x` release.
 
 ## Try it
 
@@ -38,7 +38,7 @@ Findings
 REFUSED: don't sign this PSBT.
 ```
 
-`simple-send.psbt` and `with-change.psbt` are accepted. The example takes any PSBT, binary or base64, and a `wpkh` or `tr` descriptor with a key origin, on regtest.
+`simple-send.psbt` and `with-change.psbt` are accepted. The example takes any PSBT, binary or base64, and a `wpkh`, `sh(wpkh)` or `tr` descriptor with a key origin, on regtest.
 
 Add the wallet's root key and the example also signs what it approved, printing the signed PSBT in base64. The fixtures' wallet is the BIP84 test mnemonic, so its root key is a private key the whole world knows: never send real funds to it, and never put a real root key in a file or on the command line.
 

@@ -244,7 +244,8 @@ fn spent_output(
 /// Taproot sources with leaf hashes are for script-path spends, and the
 /// wallet has no script tree, so they are about another wallet. A
 /// `tap_internal_key` is a claim too: once a source proves the key, an
-/// internal key other than it is false.
+/// internal key other than it is false. So is a `redeem_script` for a
+/// P2SH-P2WPKH wallet: it must be the P2WPKH script of the proven key.
 fn our_key<C: Verification>(
     index: usize,
     wallet: &Wallet,
@@ -275,6 +276,13 @@ fn our_key<C: Verification>(
     {
         findings.violation(Violation::FalseInputClaim { input: index });
     }
+    if let (Some(ours), Some(given)) = (ours, &input.redeem_script)
+        && wallet
+            .redeem_script(&ours.key)
+            .is_some_and(|expected| expected != *given)
+    {
+        findings.violation(Violation::FalseInputClaim { input: index });
+    }
     ours
 }
 
@@ -287,8 +295,8 @@ mod tests {
     use super::*;
     use crate::finding::Severity;
     use crate::testing::{
-        Key, claim, claim_tap, our_key, p2tr, previous_tx, psbt_paying, psbt_spending, their_key,
-        tr_wallet, wallet,
+        Key, claim, claim_tap, our_key, p2sh_p2wpkh, p2tr, previous_tx, psbt_paying, psbt_spending,
+        sh_wpkh_wallet, their_key, tr_wallet, wallet,
     };
     use crate::wallet::Branch;
 
@@ -1062,6 +1070,94 @@ mod tests {
         assert_eq!(
             findings.violations,
             [Violation::InconsistentInput { input: 0 }]
+        );
+    }
+
+    /// [`run`] against the P2SH-P2WPKH wallet.
+    fn run_nested(psbt: &Psbt) -> (Option<VerifiedInputs>, Findings) {
+        let psbt = parse(&psbt.serialize()).expect("a test PSBT parses");
+        let mut findings = Findings::default();
+        let secp = Secp256k1::verification_only();
+        let verified = verify_inputs(&psbt, &sh_wpkh_wallet(), &secp, &mut findings);
+        (verified, findings)
+    }
+
+    /// A PSBT spending one P2SH-P2WPKH coin of [`sh_wpkh_wallet`] per key,
+    /// each with only `witness_utxo`, claimed with its redeem script.
+    fn nested_spending(keys: &[Key]) -> Psbt {
+        let prevs = (keys.iter().enumerate())
+            .map(|(tag, key)| previous_tx(&p2sh_p2wpkh(key), 50_000, tag as u32))
+            .collect::<Vec<_>>();
+        let mut psbt = psbt_spending(&prevs.iter().collect::<Vec<_>>());
+        for (index, (prev, key)) in prevs.iter().zip(keys).enumerate() {
+            psbt.inputs[index].witness_utxo = Some(prev.output[0].clone());
+            psbt.inputs[index].redeem_script = Some(key.script.clone());
+            claim(&mut psbt, index, key);
+        }
+        psbt
+    }
+
+    #[test]
+    fn a_nested_segwit_input_is_proven_ours() {
+        let key = our_key(0, 3);
+        let (verified, findings) = run_nested(&nested_spending(&[key]));
+        assert!(findings.violations.is_empty());
+        assert!(findings.concerns.is_empty());
+        let ours = verified.unwrap().proven[0].key.unwrap();
+        assert_eq!((ours.branch, ours.index), (Branch::Receive, 3));
+    }
+
+    #[test]
+    fn a_redeem_script_other_than_the_proven_keys_is_false() {
+        let mut psbt = nested_spending(&[our_key(0, 3)]);
+        psbt.inputs[0].redeem_script = Some(our_key(0, 4).script);
+
+        let (_, findings) = run_nested(&psbt);
+        assert_eq!(
+            findings.violations,
+            [Violation::FalseInputClaim { input: 0 }]
+        );
+    }
+
+    #[test]
+    fn a_nested_segwit_input_needs_no_redeem_script() {
+        let mut psbt = nested_spending(&[our_key(0, 3)]);
+        psbt.inputs[0].redeem_script = None;
+
+        let (_, findings) = run_nested(&psbt);
+        assert!(findings.violations.is_empty());
+    }
+
+    #[test]
+    fn nested_segwit_amounts_follow_the_bip143_rules() {
+        // As for P2WPKH, two inputs with only `witness_utxo` are unproven.
+        let (verified, findings) = run_nested(&nested_spending(&[our_key(0, 3), our_key(0, 4)]));
+        assert_eq!(
+            amounts(&verified.unwrap()),
+            [
+                AmountCheck::Unverified(sats(50_000)),
+                AmountCheck::Unverified(sats(50_000))
+            ]
+        );
+        assert_eq!(
+            findings.concerns,
+            [(Concern::UnverifiedInputAmounts, Severity::Refuse)]
+        );
+    }
+
+    #[test]
+    fn a_bare_p2wpkh_coin_isnt_a_nested_segwit_wallets() {
+        let key = our_key(0, 3);
+        let prev = previous_tx(&key.script, 50_000, 1);
+        let mut psbt = psbt_spending(&[&prev]);
+        psbt.inputs[0].non_witness_utxo = Some(prev);
+        claim(&mut psbt, 0, &key);
+
+        let (_, findings) = run_nested(&psbt);
+        assert!(
+            findings
+                .violations
+                .contains(&Violation::FalseInputClaim { input: 0 })
         );
     }
 }

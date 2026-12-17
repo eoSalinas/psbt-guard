@@ -250,7 +250,6 @@ fn assert_forged_change_refused(descriptor: &str, files: [&str; 2]) {
 }
 
 #[test]
-#[ignore = "P2SH-P2WPKH wallets: #91 (0.0.6)"]
 fn forged_nested_segwit_change_is_refused() {
     assert_forged_change_refused(
         "sh(wpkh([73c5da0a/49h/1h/0h]tpubDD7tXK8KeQ3YY83yWq755fHY2JW8Ha8Q765tknUM5rSvjPcGWfUppDFMpQ1ScziKfW3ZNtZvAD7M3u7bSs7HofjTD3KP3YxPK7X6hwV8Rk2/<0;1>/*))",
