@@ -82,6 +82,8 @@ cargo test --workspace
 cargo build -p psbt-guard --target thumbv7em-none-eabihf
 ```
 
+CI also runs every fuzz target for a minute; to run them yourself, see [`fuzz/README.md`](fuzz/README.md).
+
 A few conventions:
 
 - Code, comments, docs and messages are in English.

@@ -1,0 +1,33 @@
+[package]
+name = "psbt-guard-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+psbt-guard = { path = "../crates/psbt-guard" }
+
+# Not a member of the repository's workspace: cargo-fuzz needs nightly, and the
+# stable, MSRV and no_std jobs build the workspace.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "psbt"
+path = "fuzz_targets/psbt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet"
+path = "fuzz_targets/wallet.rs"
+test = false
+doc = false
+bench = false

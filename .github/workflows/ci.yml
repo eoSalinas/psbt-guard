@@ -21,6 +21,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      # fuzz/ is outside the workspace, so --all doesn't reach it.
+      - run: cargo fmt --check --manifest-path fuzz/Cargo.toml
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
@@ -48,10 +50,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace
 
+  # Never panicking on any PSBT is a rule; a short fuzz run of each target
+  # checks it on every change. The scheduled run in fuzz.yml goes longer.
+  fuzz:
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: 60
+
   # The one check the ruleset requires (with the PR title), so it does not
   # list each job. A skipped job passes; a failed or cancelled one does not.
   ci-ok:
-    needs: [check, no-std, msrv]
+    needs: [check, no-std, msrv, fuzz]
     if: always()
     runs-on: ubuntu-latest
     steps:
