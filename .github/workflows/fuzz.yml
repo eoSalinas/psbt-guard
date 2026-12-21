@@ -1,0 +1,66 @@
+name: Fuzz
+
+# Runs every fuzz target in fuzz/ for a while. CI calls it on each pull
+# request for a short run; the schedule runs it longer, keeping the corpus
+# the fuzzer grows between runs in the cache.
+on:
+  workflow_call:
+    inputs:
+      seconds:
+        description: How long each target runs.
+        type: number
+        default: 60
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each target runs.
+        type: number
+        default: 1800
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # A scheduled run has no inputs: it takes the long default.
+  SECONDS_PER_TARGET: ${{ inputs.seconds || 1800 }}
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [psbt, wallet]
+    steps:
+      - uses: actions/checkout@v4
+      # libFuzzer needs nightly. Pinned, so a new nightly can't break CI.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-15
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - run: fuzz/seed.sh
+      # The prebuilt cargo-fuzz is a musl binary and defaults to its own
+      # target, where the sanitizers can't link: name the runner's.
+      - run: >-
+          cargo fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu
+          -- -max_total_time=${{ env.SECONDS_PER_TARGET }}
+        working-directory: fuzz
+      # The input that crashed, to reproduce with `cargo fuzz run <target> <file>`.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
